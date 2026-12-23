@@ -670,22 +670,23 @@ El relayer es la parte del Worker que cuenta los votos de Telegram y envía `con
 - **Una sola configuración de cadena.** `CHAIN_ID`, `CHAIN_RPC_URL`, `CHALLENGE_POOL_ADDRESS`, `USDC_ADDRESS` y `OPERATOR_PRIVATE_KEY` gobiernan tanto la creación como la confirmación de retos. Las direcciones son variables de entorno; la clave y la URL del RPC son secretos (`wrangler secret put`). Ninguna dirección vive en `wrangler.toml`.
 - **Nonces serializados.** Los envíos de la cuenta operadora se serializan para que dos resoluciones simultáneas no reutilicen un nonce.
 - **Separación de cuentas.** La cuenta operadora (relayer) y la cuenta de administración (Sweeper y vault) son cuentas distintas.
-- **Implementación actual.** Hasta que se implemente DD-07, el `ConfirmationStore` es **en memoria** (por isolate) y los votos no sobreviven a un reinicio ni se comparten entre isolates; el Durable Object por reto sigue pendiente. Los estados de la resolución en el código son `enviada`, `confirmada` y `fallida`: `enviada` al transmitir la transacción, `confirmada` solo tras un recibo con `status = success` y `challengeStatus` Resuelto, y `fallida` ante cualquier error (recibo revertido, reto no Resuelto, fallo de envío o vencimiento de la espera), que libera el candado de consenso para reintentar con otro `/confirmar`. La espera del recibo tiene un tiempo máximo de 60 segundos.
-- **Cola de transacciones por isolate.** Las tres escrituras de la cuenta operadora (`confirmResult`, `createChallenge` y `refund`) pasan por una cola de promesas en proceso, indexada por la dirección del operador, y cada una espera su recibo antes de que arranque la siguiente. La serialización es de mejor esfuerzo: abarca un solo isolate, y una colisión de nonces entre isolates distintos queda fuera de alcance.
+- **Cola de transacciones por isolate.** Las tres escrituras de la cuenta operadora (`confirmResult`, `createChallenge` y `refund`) pasan por una cola de promesas en proceso, indexada por la dirección del operador, y cada una espera su recibo (tope de 90 s) antes de que arranque la siguiente. La serialización es de mejor esfuerzo: abarca un solo isolate, y una colisión de nonces entre isolates distintos queda fuera de alcance.
 - **Alcance de la garantía.** El umbral de consenso lo aplica el Worker, no el contrato. Lo que el contrato garantiza es que el ganador sea un participante del reto y que los fondos solo puedan ir al ganador y al `fee_recipient`.
 
-### 9.2 Consenso persistente y ciclo de vida de la transacción de resolución
+#### Consenso persistente y ciclo de vida de la transacción de resolución
 
 El conteo de confirmaciones ya no vive en memoria del isolate: cada reto tiene un **Durable Object `ConfirmationStore`** (uno por `challengeId`, respaldado por SQLite) que es el único escritor de su estado. Cada comando se ejecuta como leer, aplicar una transición pura y escribir, de forma serial, así que votos concurrentes no se pisan y exactamente una llamada informa el disparo del consenso. El Worker solo depende de la interfaz `ConsensusGateway`; sin el binding `CONFIRMATION_STORE` cae a una implementación en memoria con un `console.warn` (solo desarrollo).
 
-**Fases.** `collecting → consensus → submitting → submitted → confirmed | failed`, y desde `failed` (o desde un `submitting`/`submitted` con lease vencido) se vuelve a `submitting` con `/reintentar`:
+**Fases.** `collecting → consensus → submitting → submitted → confirmed | failed`, y desde `failed` (o desde un `submitting`/`submitted` con lease vencido) se vuelve a `submitting` con `/reintentar` (o `/confirmar`):
 
 - `collecting`: se reciben votos. El umbral queda fijado por el primer voto y un voto posterior de la misma wallet reemplaza al anterior.
 - `consensus`: el umbral se alcanzó para un ganador. Los votos quedan congelados; un voto tardío no cambia nada.
 - `submitting`: alguien ganó el derecho de envío (`beginSubmit`, un CAS atómico) con un lease de 180 s y un número de intento monótono. A lo sumo hay una tx en vuelo por reto.
 - `submitted`: la tx se difundió y se guardó su `txHash`; el lease se renueva mientras se espera el recibo (tope de 90 s).
-- `confirmed`: el recibo fue exitoso, o la cadena ya mostraba el reto como resuelto. El historial de cada participante se escribe una sola vez, en esta primera confirmación.
-- `failed`: falló el envío, el recibo se revirtió, venció el tiempo, el reto ya estaba reembolsado en la cadena o venció el lease. Guarda un `failureReason`.
+- `confirmed`: el recibo fue exitoso y `challengeStatus` es Resuelto, o la cadena ya mostraba el reto como resuelto. El historial de cada participante se escribe una sola vez, en esta primera confirmación.
+- `failed`: falló el envío antes de difundir la tx, el recibo se revirtió, el recibo fue exitoso pero el reto no quedó Resuelto, el reto ya estaba reembolsado en la cadena o venció el lease. Guarda un `failureReason`.
+
+**Tx difundida sin confirmar.** Si tras difundir la tx vence la espera del recibo o falla el RPC, el reto **no** pasa a `failed`: sigue en `submitted`, con su `txHash` y el candado tomado, y el bot avisa que se envió y no está confirmada. Cuando vence el lease, el siguiente reintento conserva el hash, lee `challengeStatus` y solo reenvía si el reto sigue sin resolverse, así que el reto nunca queda trabado. Si la primera tx se mina después, el contrato rechaza la segunda. Lo mismo vale para el mensaje de `createChallenge` y `refund`: una tx difundida nunca se informa como no enviada.
 
 **Fencing y recuperación.** Las marcas `markSubmitted`/`markConfirmed`/`markFailed` llevan el número de intento y se rechazan con `stale_attempt` si otro intento tomó el relevo. Si el holder se cae, el lease vence y el siguiente reintento se trata como `failed("lease_expired")` y obtiene un único derecho de envío nuevo. Antes de cada envío se lee `challengeStatus`: Resuelto (2) lleva a `confirmed` sin enviar nada y Reembolsado (3) a `failed("refunded_onchain")`, de modo que reenviar tras un lease vencido no puede liquidar dos veces.
 
@@ -696,8 +697,6 @@ El conteo de confirmaciones ya no vive en memoria del isolate: cada reto tiene u
 **Idempotencia del webhook.** Cada `update_id` se procesa a lo sumo una vez por chat: un Durable Object `UpdateDedupe` por chat guarda una ventana FIFO de 200 ids y el update se marca antes de enrutarlo. Las redeliveries se reconocen con 200 sin efectos. Si el dedupe falla se procesa igual (falla abierto), porque el CAS de `beginSubmit` ya impide un doble envío on-chain.
 
 **Estado expuesto.** `GET /challenges/:id/status` devuelve, además del conteo, `phase`, `attempt`, `txHash` (cuando hay tx) y `failureReason` (cuando falló).
-
-Fuera de alcance de este módulo (ver DD-08): serialización de nonces de la cuenta operadora y unificación de la configuración de cadena.
 
 ## 10. Especificación funcional — Bot de Telegram y Mini App
 
@@ -786,8 +785,8 @@ Cada cambio está **implementado** (existe en el código) o **pendiente** (espec
 | Acreditación de rendimiento en depósito y canje; reconciliación de pérdidas | DD-05 | `TreasuryVault` | Pendiente. Hoy solo `realizeYield` manual | #22 |
 | Política del Sweeper: colchón, resultados veraces y `realizeYield` en cada ejecución | DD-06 | Sweeper | Pendiente | #30 |
 | Configuración del Sweeper por variables de entorno | v7 | Sweeper | Implementado: `wrangler.toml` del Sweeper no contiene direcciones | — |
-| Consenso persistente (Durable Object) y ciclo de vida de la transacción | DD-07 | Worker | Pendiente. Hoy los votos viven en memoria | #26 |
-| Relayer: recibo confirmado, configuración única y nonces serializados | DD-08 | Worker | Pendiente. Incluye sacar las direcciones de `wrangler.toml` del Worker | #27 |
+| Consenso persistente (Durable Object) y ciclo de vida de la transacción | DD-07 | Worker | Implementado | #26 |
+| Relayer: recibo confirmado, configuración única y nonces serializados | DD-08 | Worker | Implementado. Pendiente la resolución real de prueba en Arbitrum Sepolia | #27 |
 | Comando `/cancelar` y `creatorId` | DD-04 | Worker | Pendiente | #29 |
 | ABI v8 y cliente de cadena del Worker | DD-02, DD-04 | Worker | Pendiente | #28 |
 | Despliegue único de la v8 | DD-09 | Contratos y consumidores | Pendiente | #24 |
