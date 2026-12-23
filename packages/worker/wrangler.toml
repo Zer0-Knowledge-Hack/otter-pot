@@ -1,6 +1,6 @@
 name = "otter-pot-worker"
 main = "src/index.ts"
-compatibility_date = "2025-08-01"
+compatibility_date = "2026-12-17"
 compatibility_flags = ["nodejs_compat"]
 
 # KV: estado del bot (config por grupo, wallets, armados, historial).

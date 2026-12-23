@@ -82,7 +82,7 @@ describe("#26 — dedupe de update_id en el webhook", () => {
     fetchMock.mock.calls.filter((c) => String(c[0]).endsWith("/sendMessage")).length;
 
   const stubTelegram = (): FetchEspia => {
-    const fetchMock = vi.fn<unknown[], Promise<Response>>(async () => Response.json({ ok: true, result: { message_id: 1 } }));
+    const fetchMock = vi.fn<(...args: unknown[]) => Promise<Response>>(async () => Response.json({ ok: true, result: { message_id: 1 } }));
     vi.stubGlobal("fetch", fetchMock);
     return fetchMock;
   };
