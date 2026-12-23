@@ -15,3 +15,7 @@ hex              = "0.4.3"
 
 [features]
 export-abi = ["stylus-sdk/export-abi"]
+
+# Host-only: lets Windows link stylus-proc (no native_keccak256 there).
+[target.'cfg(windows)'.build-dependencies]
+alloy-primitives = { version = "0.8", features = ["tiny-keccak"] }
