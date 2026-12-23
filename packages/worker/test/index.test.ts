@@ -106,7 +106,7 @@ describe("#26 — Durable Objects", () => {
   });
 
   it("el webhook deduplica con el namespace UPDATE_DEDUPE", async () => {
-    const fetchMock = vi.fn<unknown[], Promise<Response>>(async () => Response.json({ ok: true, result: { message_id: 1 } }));
+    const fetchMock = vi.fn<(...args: unknown[]) => Promise<Response>>(async () => Response.json({ ok: true, result: { message_id: 1 } }));
     vi.stubGlobal("fetch", fetchMock);
     vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const envDO: Env = {

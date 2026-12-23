@@ -22,3 +22,7 @@ strip = true
 lto = true
 panic = "abort"
 opt-level = 3
+
+# Host-only: lets Windows link stylus-proc (no native_keccak256 there).
+[target.'cfg(windows)'.build-dependencies]
+alloy-primitives = { version = "0.8", features = ["tiny-keccak"] }

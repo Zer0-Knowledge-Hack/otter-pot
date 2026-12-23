@@ -31,7 +31,7 @@ docs/         SDD, product, validation and planning documents
 
 ## Getting started
 
-Prerequisites: Node.js (LTS), Yarn 3.2.3 (the repo is locked with Yarn; do not use npm or pnpm), Rust toolchain, `cargo-stylus`, Docker (for the local Nitro dev node).
+Prerequisites: Node.js 22.19+ (22.x), 24.x, or 26 and newer (not 23 or 25), Yarn 4.19.0 (vendored in `.yarn/releases`) (the repo is locked with Yarn; do not use npm or pnpm), Rust toolchain, `cargo-stylus`, Docker (for the local Nitro dev node).
 
 ```bash
 git clone https://github.com/Zer0-Knowledge-Hack/otter-pot.git

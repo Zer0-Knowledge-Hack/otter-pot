@@ -151,7 +151,7 @@ La identidad visual completa ya está en `DESIGN.md`. **El eslogan sigue marcado
 
 ## 6. Deuda que arrastra el repo y hay que limpiar
 
-1. **`QUICKSTART.md` está roto**: recomienda `bun`/`pnpm` sobre un repo lockeado en yarn 3.2.3; no lista Docker, `cast` ni `jq` que el devnode exige; enlaza `docs/DESIGN.md` que está en la raíz; y no explica cómo correr nada.
+1. **`QUICKSTART.md` está roto**: recomienda `bun`/`pnpm` sobre un repo lockeado en yarn 4.19.0; no lista Docker, `cast` ni `jq` que el devnode exige; enlaza `docs/DESIGN.md` que está en la raíz; y no explica cómo correr nada.
 2. **El CI nunca corre**: dispara en `main`, la rama es `master`. Y no incluye al worker ni los tests de Rust.
 3. **Los tests del worker no están en ningún pipeline** ni en el script `test` de la raíz.
 4. **Tres clientes de cadena**: `packages/stylus` usa ethers 6 + viem 1.19.9; worker y nextjs usan viem 2.39. Unificar en viem 2.

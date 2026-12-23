@@ -74,9 +74,23 @@
         "openspec:archive": "openspec change archive",
         "openspec:list": "openspec change list"
     },
+    "engines": {
+        "node": "^22.19.0 || ^24.0.0 || >=26.0.0"
+    },
+    "dependenciesMeta": {
+        "esbuild": {
+            "built": true
+        },
+        "workerd": {
+            "built": true
+        }
+    },
+    "resolutions": {
+        "tar": "^7.5.19"
+    },
     "devDependencies": {
         "husky": "^8.0.1",
         "lint-staged": "^13.0.3"
     },
-    "packageManager": "yarn@3.2.3"
+    "packageManager": "yarn@4.19.0"
 }

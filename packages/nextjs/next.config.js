@@ -53,6 +53,7 @@ const nextConfig = {
   allowedDevOrigins: ["192.168.100.31", "192.168.36.1", "127.0.0.1", "localhost"],
 
   experimental: {
+    agentUpgrade: false,
     optimizePackageImports: ["lucide-react", "@heroicons/react"],
   },
 
