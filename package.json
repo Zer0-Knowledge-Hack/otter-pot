@@ -74,6 +74,9 @@
         "openspec:archive": "openspec change archive",
         "openspec:list": "openspec change list"
     },
+    "resolutions": {
+        "tar": "^7.5.19"
+    },
     "devDependencies": {
         "husky": "^8.0.1",
         "lint-staged": "^13.0.3"
