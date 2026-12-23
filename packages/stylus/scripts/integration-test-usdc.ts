@@ -77,6 +77,7 @@ const VAULT_ABI = [
   "function strategy() view returns (address)",
   "function strategyDeployed() view returns (uint256)",
   "function setStrategy(address) returns (bool)",
+  "function dropStrategy() returns (bool)",
   "function deployToStrategy(uint256) returns (bool)",
   "function withdrawFromStrategy(uint256) returns (bool)",
   "function withdrawAllFromStrategy() returns (bool)",
@@ -84,6 +85,7 @@ const VAULT_ABI = [
   "function sharesOf(address) view returns (uint256)",
   "event YieldRealized(uint256 added_assets, uint256 total_assets)",
   "event YieldLossRecognized(uint256 lost_assets, uint256 total_assets)",
+  "event StrategyDropped(address indexed strategy, uint256 lost_assets, uint256 total_assets)",
 ] as const;
 
 const STRATEGY_ABI = [
@@ -135,6 +137,7 @@ interface VaultLike {
   strategy(): Promise<string>;
   strategyDeployed(): Promise<bigint>;
   setStrategy(strategy: string): Promise<ContractTransactionResponse>;
+  dropStrategy(): Promise<ContractTransactionResponse>;
   deployToStrategy(amount: bigint): Promise<ContractTransactionResponse>;
   withdrawFromStrategy(amount: bigint): Promise<ContractTransactionResponse>;
   withdrawAllFromStrategy(): Promise<ContractTransactionResponse>;
@@ -776,8 +779,11 @@ async function runAccrualTests(
   await (await vault.setStrategy(strategyAddr)).wait();
   await (await vault.deployToStrategy(await usdc.balanceOf(vaultAddr))).wait();
 
-  // ── 9.4) Failed balance read: accrual is skipped ──
-  console.log("\n── 9.4) Failed balance read keeps the previous price ──");
+  // ── 9.4) Funds block a strategy change; failed balance read skips accrual ──
+  console.log("\n── 9.4) Strategy change with funds, failed balance read ──");
+  await assertReverts(vault, owner, "setStrategy", [bob.address], "9.4 setStrategy with funds deployed");
+  await assertReverts(vault, owner, "setStrategy", [ethers.ZeroAddress], "9.4 unset with funds deployed");
+  await (await vault.withdrawAllFromStrategy()).wait();
   await (await vault.setStrategy(bob.address)).wait(); // an EOA returns empty data for balanceOf()
   ta = await vault.totalAssets();
   ts = await vault.totalShares();
@@ -788,6 +794,7 @@ async function runAccrualTests(
     (await findEvent(vault.interface, failedDep.logs, "YieldLossRecognized")) === undefined,
     "9.4 no loss event on a failed read",
   );
+  await assertReverts(vault, owner, "withdrawFromStrategy", [1n], "9.4 withdraw on an unreadable strategy");
   await vaultRedeem(vault, usdc, alice, failedDep.minted);
   console.log("  ✔ failed read did not revert and did not change the price");
 
@@ -823,6 +830,31 @@ async function runAccrualTests(
   assert((await vault.totalAssets()) === ta + bump, "9.8 withdrawAll must accrue the gain");
   assert((await vault.strategyDeployed()) === 0n, "9.8 nothing stays deployed after withdrawAll");
 
+  // Partial withdrawals accrue the gain or loss before moving funds.
+  await (await vault.deployToStrategy(await usdc.balanceOf(vaultAddr))).wait();
+  for (const [label, change] of [
+    ["gain", bump],
+    ["loss", -bump],
+  ] as const) {
+    if (change > 0n) {
+      await (await usdc.mint(owner.address, bump)).wait();
+      await (await usdc.approve(strategyAddr, bump)).wait();
+      await (await strategy.mint(bump)).wait();
+    } else {
+      await (await strategy.simulateLoss(bump)).wait();
+    }
+    ta = await vault.totalAssets();
+    const deployed = await vault.strategyDeployed();
+    await (await vault.withdrawFromStrategy(bump)).wait();
+    assert((await vault.totalAssets()) === ta + change, `9.8 partial withdraw must accrue the ${label}`);
+    assert((await vault.strategyDeployed()) === deployed + change - bump, `9.8 deployed after ${label}`);
+  }
+  await (await strategy.simulateLoss(bump)).wait();
+  ta = await vault.totalAssets();
+  await (await vault.withdrawAllFromStrategy()).wait();
+  assert((await vault.totalAssets()) === ta - bump, "9.8 withdrawAll must accrue the loss");
+  assert((await vault.strategyDeployed()) === 0n, "9.8 nothing stays deployed after a loss");
+
   // ── 9.9) realizeYield recognises a loss ──
   console.log("\n── 9.9) realizeYield recognises a loss ──");
   await (await vault.deployToStrategy(await usdc.balanceOf(vaultAddr))).wait();
@@ -830,6 +862,20 @@ async function runAccrualTests(
   await (await strategy.simulateLoss(bump)).wait();
   await (await vault.realizeYield()).wait();
   assert((await vault.totalAssets()) === ta - bump, "9.9 realizeYield must recognise the loss");
+
+  // Emergency drop writes off the deployed amount; reattaching recovers it.
+  await assertReverts(vault, alice, "dropStrategy", [], "9.9 dropStrategy by non-admin");
+  ta = await vault.totalAssets();
+  const stuck = await vault.strategyDeployed();
+  const drop = await (await vault.dropStrategy()).wait();
+  assert(drop !== null, "dropStrategy returned no receipt");
+  assert((await findEvent(vault.interface, drop.logs, "StrategyDropped")) !== undefined, "9.9 StrategyDropped");
+  assert((await vault.totalAssets()) === ta - stuck, "9.9 the drop must record the loss");
+  assert((await vault.strategyDeployed()) === 0n, "9.9 nothing stays deployed after a drop");
+  assert((await vault.strategy()) === ethers.ZeroAddress, "9.9 strategy must be unset");
+  await (await vault.setStrategy(strategyAddr)).wait();
+  await (await vault.realizeYield()).wait();
+  assert((await vault.totalAssets()) === ta, "9.9 reattaching must credit the recovered balance");
 
   // ── 9.10) Everyone redeems after a loss: the last one drains the vault ──
   console.log("\n── 9.10) Last redeemer after a loss ──");

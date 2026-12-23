@@ -51,6 +51,7 @@ pub mod contract {
         event YieldRealized(uint256 added_assets, uint256 total_assets);
         event YieldLossRecognized(uint256 lost_assets, uint256 total_assets);
         event StrategyUpdated(address indexed old_strategy, address indexed new_strategy);
+        event StrategyDropped(address indexed strategy, uint256 lost_assets, uint256 total_assets);
         event StrategyDeployed(address indexed strategy, uint256 amount);
         event StrategyWithdrawn(address indexed strategy, uint256 amount);
         event OwnershipTransferStarted(address indexed previous_owner, address indexed new_owner);
@@ -140,7 +141,7 @@ pub mod contract {
 
             let deployed = self.strategy_deployed.get();
             self.strategy_deployed
-                .set(deployed.saturating_sub(received));
+                .set(logic::deployed_after_withdraw(deployed, received));
             evm::log(StrategyWithdrawn { strategy, amount });
             Ok(())
         }
@@ -296,7 +297,7 @@ pub mod contract {
                 let received = strategy_withdraw(&mut *self, strategy, shortfall)?;
                 let deployed = self.strategy_deployed.get();
                 self.strategy_deployed
-                    .set(deployed.saturating_sub(received));
+                    .set(logic::deployed_after_withdraw(deployed, received));
             }
 
             // Transfer USDC to destination.
@@ -351,8 +352,7 @@ pub mod contract {
             }
             let strategy = self.strategy.get();
             let read = try_strategy_balance_of(&*self, strategy);
-            logic::validate_withdraw(read, amount, self.strategy_deployed.get())
-                .map_err(|e| e.to_vec())?;
+            logic::require_readable(read).map_err(|e| e.to_vec())?;
             self.apply_accrual(read);
             self.withdraw_and_record(strategy, amount)
         }
@@ -382,14 +382,41 @@ pub mod contract {
             Ok(())
         }
 
-        /// Sets active strategy. Admin only.
+        /// Sets active strategy. Admin only. Fails while the current one holds funds.
         pub fn set_strategy(&mut self, strategy: Address) -> Result<(), Vec<u8>> {
             self.require_admin()?;
             let old = self.strategy.get();
+            if strategy == old {
+                return Ok(());
+            }
+            let read = try_strategy_balance_of(&*self, old);
+            logic::validate_strategy_change(self.strategy_deployed.get(), read)
+                .map_err(|e| e.to_vec())?;
             self.strategy.set(strategy);
             evm::log(StrategyUpdated {
                 old_strategy: old,
                 new_strategy: strategy,
+            });
+            Ok(())
+        }
+
+        /// Emergency: disconnects a broken strategy and records what was deployed
+        /// there as lost. Moves no funds. Admin only.
+        pub fn drop_strategy(&mut self) -> Result<(), Vec<u8>> {
+            self.require_admin()?;
+            let strategy = self.strategy.get();
+            if strategy == Address::ZERO {
+                return Err(b"strategy_not_set".to_vec());
+            }
+            let lost_assets = self.strategy_deployed.get();
+            let total_assets = logic::write_off(self.total_assets.get(), lost_assets);
+            self.total_assets.set(total_assets);
+            self.strategy_deployed.set(U256::ZERO);
+            self.strategy.set(Address::ZERO);
+            evm::log(StrategyDropped {
+                strategy,
+                lost_assets,
+                total_assets,
             });
             Ok(())
         }

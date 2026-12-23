@@ -34,17 +34,35 @@ pub fn drain_amount(read: BalanceRead) -> Result<U256, &'static [u8]> {
     }
 }
 
-/// With an unreadable balance yield cannot be accrued first, so withdrawing more
-/// than `deployed` would strand the excess outside `total_assets`.
-pub fn validate_withdraw(
-    read: BalanceRead,
-    amount: U256,
-    deployed: U256,
-) -> Result<(), &'static [u8]> {
-    if read == BalanceRead::Unavailable && amount > deployed {
-        return Err(BALANCE_UNAVAILABLE);
+/// An admin withdrawal must accrue first, so an unreadable balance rejects it.
+pub fn require_readable(read: BalanceRead) -> Result<(), &'static [u8]> {
+    drain_amount(read).map(|_| ())
+}
+
+/// Decodes the amount returned by a strategy `withdraw`. Short data is never zero.
+pub fn decode_withdrawn(out: &[u8]) -> Result<U256, &'static [u8]> {
+    if out.len() < 32 {
+        return Err(b"strategy_withdraw_bad_return");
+    }
+    Ok(U256::from_be_slice(&out[..32]))
+}
+
+pub fn deployed_after_withdraw(deployed: U256, received: U256) -> U256 {
+    deployed.saturating_sub(received)
+}
+
+/// The strategy can only be replaced once nothing is left in it.
+pub fn validate_strategy_change(deployed: U256, read: BalanceRead) -> Result<(), &'static [u8]> {
+    let holds_balance = matches!(read, BalanceRead::Measured(balance) if !balance.is_zero());
+    if !deployed.is_zero() || holds_balance {
+        return Err(b"strategy_has_funds");
     }
     Ok(())
+}
+
+/// Total assets once the deployed amount of a dropped strategy is recorded as lost.
+pub fn write_off(total_assets: U256, deployed: U256) -> U256 {
+    total_assets.saturating_sub(deployed)
 }
 
 /// A strategy deposit counts only if both balance reads worked and it grew.
@@ -340,20 +358,70 @@ mod tests {
     }
 
     #[test]
-    fn partial_withdraw_above_deployed_needs_a_readable_balance() {
-        // Unaccrued yield would be clamped away by `deployed - received`.
+    fn partial_withdraw_needs_a_readable_balance() {
+        // Without a balance nothing can be accrued first, whatever the amount.
         assert_eq!(
-            validate_withdraw(BalanceRead::Unavailable, u(101), u(100)),
+            require_readable(BalanceRead::Unavailable),
             Err(&b"strategy_balance_unavailable"[..])
         );
+        assert_eq!(require_readable(BalanceRead::Measured(u(80))), Ok(()));
+        assert_eq!(require_readable(BalanceRead::NoStrategy), Ok(()));
+    }
+
+    #[test]
+    fn short_withdraw_return_data_is_an_error_not_zero() {
+        let bad = Err(&b"strategy_withdraw_bad_return"[..]);
+        assert_eq!(decode_withdrawn(&[]), bad);
+        assert_eq!(decode_withdrawn(&[0u8; 31]), bad);
+        assert_eq!(decode_withdrawn(&u(50).to_be_bytes::<32>()), Ok(u(50)));
+    }
+
+    #[test]
+    fn partial_withdraw_after_gain_or_loss() {
+        for (measured, total) in [(110, 110), (80, 80)] {
+            let r = reconcile(u(100), u(100), u(measured));
+            assert_eq!(r.total_assets, u(total));
+            assert_eq!(deployed_after_withdraw(r.deployed, u(50)), u(measured - 50));
+        }
+    }
+
+    #[test]
+    fn withdraw_all_after_loss_leaves_nothing_deployed() {
+        let read = BalanceRead::Measured(u(80));
+        let all = drain_amount(read).unwrap();
+        let r = accrue(u(100), u(100), read).unwrap();
+        assert_eq!(r.total_assets, u(80));
+        assert_eq!(deployed_after_withdraw(r.deployed, all), U256::ZERO);
+    }
+
+    #[test]
+    fn strategy_change_rejected_while_funds_remain() {
+        let has_funds = Err(&b"strategy_has_funds"[..]);
+        let measured = |v| BalanceRead::Measured(u(v));
+        assert_eq!(validate_strategy_change(u(100), measured(110)), has_funds);
+        assert_eq!(validate_strategy_change(u(100), measured(0)), has_funds);
         assert_eq!(
-            validate_withdraw(BalanceRead::Unavailable, u(100), u(100)),
-            Ok(())
+            validate_strategy_change(u(100), BalanceRead::Unavailable),
+            has_funds
         );
-        assert_eq!(
-            validate_withdraw(BalanceRead::Measured(u(110)), u(105), u(110)),
-            Ok(())
-        );
+        assert_eq!(validate_strategy_change(U256::ZERO, measured(1)), has_funds);
+    }
+
+    #[test]
+    fn strategy_change_allowed_when_nothing_is_left() {
+        for read in [
+            BalanceRead::Measured(U256::ZERO),
+            BalanceRead::NoStrategy,
+            BalanceRead::Unavailable,
+        ] {
+            assert_eq!(validate_strategy_change(U256::ZERO, read), Ok(()));
+        }
+    }
+
+    #[test]
+    fn dropping_a_strategy_writes_off_what_was_deployed() {
+        assert_eq!(write_off(u(130), u(100)), u(30));
+        assert_eq!(write_off(u(90), u(100)), U256::ZERO);
     }
 
     #[test]
