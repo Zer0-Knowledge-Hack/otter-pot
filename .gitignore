@@ -25,7 +25,6 @@ target/
 
 /.firebase
 
-packages/nextjs
 **/out/
 .env.*
 .firebaserc

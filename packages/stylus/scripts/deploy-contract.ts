@@ -54,9 +54,10 @@ async function cargoDeploy(
 ): Promise<string> {
   console.log(`\n🚀 Desplegando ${name}…`);
   const script = [
+    `set -o pipefail`,
     `rm -rf ${TMP_WORKSPACE}/work`,
-    `mkdir -p ${TMP_WORKSPACE}/work`,
-    `cp -r '${LINUX_CONTRACTS}' ${TMP_WORKSPACE}/work/`,
+    `mkdir -p ${TMP_WORKSPACE}/work/contracts`,
+    `tar -C '${LINUX_CONTRACTS}' --exclude=target -cf - . | tar -C ${TMP_WORKSPACE}/work/contracts -xf -`,
     `cd ${TMP_WORKSPACE}/work/contracts/${name}`,
     `cargo stylus deploy --endpoint '${rpc}' --private-key '${privateKey}' --no-verify --max-fee-per-gas-gwei=${maxFeeGwei}`,
   ].join(" && ");

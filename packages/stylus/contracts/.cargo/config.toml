@@ -1,0 +1,10 @@
+# Shared by every contract crate below this directory.
+
+[build]
+# One build directory for all contracts, so shared dependencies compile once.
+target-dir = "target"
+
+# Debug symbols are most of the size of target/debug. Release builds, and the
+# deployed WASM, are not affected.
+[profile.dev]
+debug = 0
