@@ -9,7 +9,7 @@ Esta guía te llevará desde la clonación del repositorio hasta tener el entorn
 Antes de empezar, asegúrate de tener instalado:
 
 - **Git** – [Descargar](https://git-scm.com/)
-- **Node.js** v22.19.0 o superior – [Descargar](https://nodejs.org/) (o usa `nvm`, `fnm`)
+- **Node.js** v22.19+ (22.x), v24.x o v26 en adelante (no 23 ni 25) – [Descargar](https://nodejs.org/) (o usa `nvm`, `fnm`)
 - **Rust** + **Cargo** – [Instalar](https://rustup.rs/) (para los contratos Stylus)
 - **Wrangler** – `npm install -g wrangler` (para el worker de Cloudflare)
 - **Gestor de paquetes** – Recomendamos **bun** o **pnpm** por rapidez y seguridad. Si usas `bun`:
