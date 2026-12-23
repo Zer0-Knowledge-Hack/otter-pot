@@ -15,6 +15,7 @@ import { createPublicClient, createWalletClient, defineChain, http, parseAbi } f
 import { privateKeyToAccount } from "viem/accounts";
 import type { Address, Chain, Hex, PublicClient } from "viem";
 import { arbitrumSepolia } from "viem/chains";
+import { RECEIPT_TIMEOUT_MS } from "../consensus/core";
 import { EnvioFallidoError, RetoNoResueltoError, TransaccionRevertidaError } from "./errores";
 import type { OperacionDeEscritura } from "./errores";
 
@@ -166,7 +167,7 @@ export function configDesdeEnv(env: ChainEnv, chainOverride?: Chain): ChainConfi
 }
 
 /** Tiempo máximo que una escritura espera su recibo antes de liberar la cola. */
-export const TIMEOUT_RECIBO_MS = 60_000;
+export const TIMEOUT_RECIBO_MS = RECEIPT_TIMEOUT_MS;
 
 /** Valor de `challengeStatus` que corresponde a «Resuelto». */
 const ESTADO_RESUELTO = 2;
@@ -276,7 +277,7 @@ export interface OpcionesDeCliente {
 }
 
 /** Adaptador de producción: viem sobre el RPC configurado. */
-function crearPuertoViem(config: ChainConfig): PuertoDeCadena {
+export function crearPuertoViem(config: ChainConfig): PuertoDeCadena {
   const chain = config.chain;
   const account = privateKeyToAccount(config.operatorPrivateKey);
   const transport = http(config.rpcUrl);

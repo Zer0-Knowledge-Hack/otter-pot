@@ -97,7 +97,7 @@ graph TB
     end
 
     subgraph Backend["Backend — Cloudflare Workers"]
-        Worker[Worker Orquestador]
+        Worker[Worker Orquestador<br/>relayer]
         Sweeper[Sweeper Worker]
         Secrets[(Clave de cuenta operadora y Admin - secreto)]
     end
@@ -674,6 +674,31 @@ El relayer es la parte del Worker que cuenta los votos de Telegram y envía `con
 - **Cola de transacciones por isolate.** Las tres escrituras de la cuenta operadora (`confirmResult`, `createChallenge` y `refund`) pasan por una cola de promesas en proceso, indexada por la dirección del operador, y cada una espera su recibo antes de que arranque la siguiente. La serialización es de mejor esfuerzo: abarca un solo isolate, y una colisión de nonces entre isolates distintos queda fuera de alcance.
 - **Alcance de la garantía.** El umbral de consenso lo aplica el Worker, no el contrato. Lo que el contrato garantiza es que el ganador sea un participante del reto y que los fondos solo puedan ir al ganador y al `fee_recipient`.
 
+### 9.2 Consenso persistente y ciclo de vida de la transacción de resolución
+
+El conteo de confirmaciones ya no vive en memoria del isolate: cada reto tiene un **Durable Object `ConfirmationStore`** (uno por `challengeId`, respaldado por SQLite) que es el único escritor de su estado. Cada comando se ejecuta como leer, aplicar una transición pura y escribir, de forma serial, así que votos concurrentes no se pisan y exactamente una llamada informa el disparo del consenso. El Worker solo depende de la interfaz `ConsensusGateway`; sin el binding `CONFIRMATION_STORE` cae a una implementación en memoria con un `console.warn` (solo desarrollo).
+
+**Fases.** `collecting → consensus → submitting → submitted → confirmed | failed`, y desde `failed` (o desde un `submitting`/`submitted` con lease vencido) se vuelve a `submitting` con `/reintentar`:
+
+- `collecting`: se reciben votos. El umbral queda fijado por el primer voto y un voto posterior de la misma wallet reemplaza al anterior.
+- `consensus`: el umbral se alcanzó para un ganador. Los votos quedan congelados; un voto tardío no cambia nada.
+- `submitting`: alguien ganó el derecho de envío (`beginSubmit`, un CAS atómico) con un lease de 180 s y un número de intento monótono. A lo sumo hay una tx en vuelo por reto.
+- `submitted`: la tx se difundió y se guardó su `txHash`; el lease se renueva mientras se espera el recibo (tope de 90 s).
+- `confirmed`: el recibo fue exitoso, o la cadena ya mostraba el reto como resuelto. El historial de cada participante se escribe una sola vez, en esta primera confirmación.
+- `failed`: falló el envío, el recibo se revirtió, venció el tiempo, el reto ya estaba reembolsado en la cadena o venció el lease. Guarda un `failureReason`.
+
+**Fencing y recuperación.** Las marcas `markSubmitted`/`markConfirmed`/`markFailed` llevan el número de intento y se rechazan con `stale_attempt` si otro intento tomó el relevo. Si el holder se cae, el lease vence y el siguiente reintento se trata como `failed("lease_expired")` y obtiene un único derecho de envío nuevo. Antes de cada envío se lee `challengeStatus`: Resuelto (2) lleva a `confirmed` sin enviar nada y Reembolsado (3) a `failed("refunded_onchain")`, de modo que reenviar tras un lease vencido no puede liquidar dos veces.
+
+**Camino único de envío.** Toda tx de `confirmResult` pasa por `resolverEnCadena`, que reusa la guarda de `buildConfirmResultCall` (el ganador sale del consenso, nunca de la mención). Dos `/confirmar` simultáneos producen una sola tx y la otra respuesta es «en curso».
+
+**Reintento manual.** `/reintentar <id>` (o `/confirmar` con el reto en `failed`) lo puede ejecutar cualquier participante del reto; un no participante es rechazado y el estado no cambia. No hay reintento automático.
+
+**Idempotencia del webhook.** Cada `update_id` se procesa a lo sumo una vez por chat: un Durable Object `UpdateDedupe` por chat guarda una ventana FIFO de 200 ids y el update se marca antes de enrutarlo. Las redeliveries se reconocen con 200 sin efectos. Si el dedupe falla se procesa igual (falla abierto), porque el CAS de `beginSubmit` ya impide un doble envío on-chain.
+
+**Estado expuesto.** `GET /challenges/:id/status` devuelve, además del conteo, `phase`, `attempt`, `txHash` (cuando hay tx) y `failureReason` (cuando falló).
+
+Fuera de alcance de este módulo (ver DD-08): serialización de nonces de la cuenta operadora y unificación de la configuración de cadena.
+
 ## 10. Especificación funcional — Bot de Telegram y Mini App
 
 **Implementado por:** Julio (bot), Luishiño (Mini App) y Fernando (frontend).
@@ -701,6 +726,7 @@ Reglas v7 y v8 que refuerzan la sección:
 - **Separación de cuentas:** la cuenta operadora del relayer y la cuenta de administración del Sweeper y del vault son distintas; comprometer el bot no entrega el control de la tesorería.
 - **Roster válido:** `createChallenge` impide crear retos que no puedan bloquearse (sección 6.2).
 - **Cancelación por derecho off-chain:** el permiso del usuario final (creador/admin en Telegram) a cancelar se valida en el Worker; el contrato solo exige ser operador. Esto mantiene la superficie on-chain mínima sin abrir autorización arbitraria de movimientos.
+- **Datos de la app en Firebase (DD-11, propuesta):** la app web guarda sesión, perfil, leaderboard y contacto en Firebase, con reglas versionadas (`packages/nextjs/database.rules.json`, `storage.rules`) que niegan todo por defecto y limitan cada usuario a su propio `auth.uid`. Firebase nunca custodia ni mueve fondos: el depósito y los pagos dependen solo del contrato. La propiedad de la wallet todavía no se verifica con firma (riesgos en DD-11).
 
 ## 12. Off-ramp a moneda fiat
 
@@ -766,6 +792,7 @@ Cada cambio está **implementado** (existe en el código) o **pendiente** (espec
 | ABI v8 y cliente de cadena del Worker | DD-02, DD-04 | Worker | Pendiente | #28 |
 | Despliegue único de la v8 | DD-09 | Contratos y consumidores | Pendiente | #24 |
 | Flujo de depósito desde grupos (botón `url` y página de depósito) | DD-10 | Bot y página de depósito | Implementado. Falta la publicación y el soporte de wallet móvil | #31, #32 |
+| Datos off-chain de la app en Firebase (sesión, perfil, leaderboard, contacto) y reglas versionadas | DD-11 (propuesta) | App web (`packages/nextjs`) | Implementado sin verificación de firma de la wallet; reglas desplegadas y versionadas. Pendiente: SIWE, lectura restringida de participantes, proyecto de demo separado | AS-17 (PR #46) |
 
 **Afectaciones transversales de la v8:**
 
