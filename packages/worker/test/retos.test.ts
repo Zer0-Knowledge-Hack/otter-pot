@@ -1,13 +1,17 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { InMemoryConsensusGateway } from "../src/consensus/gateway";
-import { handleConfirmar, handleDepositar, handleHistorial, handleReembolso, handleReintentar } from "../src/telegram/retos";
+import { crearArmado, guardar, leer } from "../src/telegram/assembly";
+import { handleAbrir, handleConfirmar, handleDepositar, handleHistorial, handleReembolso, handleReintentar } from "../src/telegram/retos";
 import type { RetoRegistrado, RetosDeps } from "../src/telegram/retos";
 import { InMemoryStore, keys, writeJson } from "../src/telegram/store";
 import { saveConfig, DEFAULT_CONFIG } from "../src/telegram/config";
 import type { TelegramTransport } from "../src/telegram/api";
-import type { ChainClient } from "../src/telegram/chain";
+import type { ChainClient, OpcionesDeEscritura } from "../src/telegram/chain";
+import { EnvioFallidoError, RetoNoResueltoError, TransaccionRevertidaError } from "../src/telegram/errores";
 import type { ChallengeStatus } from "../src/confirmations";
 import type { Address, Hex } from "viem";
+
+const HASH_TX = "0xabc0000000000000000000000000000000000000000000000000000000000000" as Hex;
 
 class TransporteFalso implements TelegramTransport {
   readonly llamadas: { method: string; payload: Record<string, unknown> }[] = [];
@@ -32,12 +36,21 @@ class CadenaFalsa implements ChainClient {
   readonly escrituras: { fn: string; args: readonly unknown[] }[] = [];
   poolAddress = "0x3333333333333333333333333333333333333333" as Address;
 
-  writer = {
-    writeContract: async (call: { functionName: string; args: readonly unknown[] }): Promise<Hex> => {
-      this.escrituras.push({ fn: call.functionName, args: call.args });
-      return "0xabc" as Hex;
-    },
-  };
+  /** Si se define, la próxima resolución lanza esto (una sola vez). */
+  errorAlConfirmar: Error | null = null;
+  /** Si es true, el error ocurre antes de transmitir: nunca hay hash. */
+  fallaAntesDeEnviar = false;
+
+  async confirmarResultado(challengeId: bigint, ganador: Address, opciones?: OpcionesDeEscritura): Promise<Hex> {
+    this.escrituras.push({ fn: "confirmResult", args: [challengeId, ganador] });
+    const error = this.errorAlConfirmar;
+    this.errorAlConfirmar = null;
+    if (error && this.fallaAntesDeEnviar) throw error;
+    await opciones?.alEnviar?.(HASH_TX);
+    if (error) throw error;
+    if (this.recibo === "reverted") throw new TransaccionRevertidaError("confirmResult", HASH_TX);
+    return HASH_TX;
+  }
 
   async crearReto(): Promise<{ challengeId: bigint; txHash: Hex }> {
     return { challengeId: 0n, txHash: "0xdef" as Hex };
@@ -46,9 +59,6 @@ class CadenaFalsa implements ChainClient {
   recibo: "success" | "reverted" = "success";
   async estadoDeReto(): Promise<number> {
     return this.estado;
-  }
-  async esperarRecibo(): Promise<"success" | "reverted"> {
-    return this.recibo;
   }
   async escalarUsdc(monto: number): Promise<bigint> {
     return BigInt(monto) * 1_000_000n;
@@ -335,6 +345,26 @@ describe("/confirmar — ciclo de vida de la tx", () => {
     expect((await status()).phase).toBe("confirmed");
   });
 
+  it("recibo success pero reto no Resuelto: queda failed, avisa y no escribe historial", async () => {
+    chain.errorAlConfirmar = new RetoNoResueltoError(0n, 1, HASH_TX);
+    await handleConfirmar(deps, CHAT, ANA.userId, ["0", "@carla"], false);
+    await handleConfirmar(deps, CHAT, BETO.userId, ["0", "@carla"], false);
+
+    expect(transport.ultimo).toMatch(/no marca el reto como resuelto/i);
+    expect((await status()).phase).toBe("failed");
+    expect(await store.get(keys.userHistory(CARLA.userId))).toBeNull();
+  });
+
+  it("falla antes de transmitir: avisa que no pudo enviar y deja failed", async () => {
+    chain.errorAlConfirmar = new EnvioFallidoError("confirmResult", new Error("rpc caido"));
+    chain.fallaAntesDeEnviar = true;
+    await handleConfirmar(deps, CHAT, ANA.userId, ["0", "@carla"], false);
+    await handleConfirmar(deps, CHAT, BETO.userId, ["0", "@carla"], false);
+
+    expect(transport.ultimo).toContain("No pude enviar la transacción");
+    expect((await status()).phase).toBe("failed");
+  });
+
   it("si el reto ya estaba resuelto on-chain, lo registra sin enviar tx y lo dice", async () => {
     chain.estado = 2;
     await handleConfirmar(deps, CHAT, ANA.userId, ["0", "@carla"], false);
@@ -343,6 +373,91 @@ describe("/confirmar — ciclo de vida de la tx", () => {
     expect(chain.escrituras).toHaveLength(0);
     expect(transport.ultimo).toContain("ya estaba resuelto");
     expect((await status()).phase).toBe("confirmed");
+  });
+});
+
+describe("tx difundida sin confirmar: lo que ve el usuario", () => {
+  let transport: TransporteFalso;
+  let store: InMemoryStore;
+  let chain: CadenaFalsa;
+  let deps: RetosDeps;
+
+  const sinRecibo = (operacion: "confirmResult" | "refund"): EnvioFallidoError =>
+    new EnvioFallidoError(operacion, new Error("Timed out while waiting for transaction"), HASH_TX);
+
+  beforeEach(async () => {
+    transport = new TransporteFalso();
+    store = new InMemoryStore();
+    chain = new CadenaFalsa();
+    deps = { transport, store, chain, consensus: new InMemoryConsensusGateway() };
+    await writeJson(store, keys.challenge(CHAT, "0"), RETO);
+  });
+
+  const votar = async (): Promise<void> => {
+    await handleConfirmar(deps, CHAT, ANA.userId, ["0", "@carla"], false);
+    await handleConfirmar(deps, CHAT, BETO.userId, ["0", "@carla"], false);
+  };
+
+  it("/confirmar: dice que se envió y no está confirmada, con el hash", async () => {
+    chain.errorAlConfirmar = sinRecibo("confirmResult");
+    await votar();
+
+    expect(transport.ultimo).toMatch(/se envió/);
+    expect(transport.ultimo).toMatch(/no está confirmada/);
+    expect(transport.ultimo).toContain(HASH_TX);
+    expect(transport.ultimo).toContain("/reintentar 0");
+    expect(transport.todo).not.toContain("No pude");
+  });
+
+  it("/reintentar antes de que venza el lease no envía otra tx y lo explica", async () => {
+    chain.errorAlConfirmar = sinRecibo("confirmResult");
+    await votar();
+
+    await handleReintentar(deps, CHAT, ANA.userId, "0");
+
+    expect(chain.escrituras).toHaveLength(1);
+    expect(transport.ultimo).toMatch(/se envió/);
+    expect(transport.ultimo).toContain("en curso");
+  });
+
+  it("/reembolso sin recibo no afirma que no se pudo reembolsar", async () => {
+    chain.reembolsar = async (): Promise<Hex> => {
+      throw sinRecibo("refund");
+    };
+
+    await handleReembolso(deps, CHAT, "0");
+
+    expect(transport.ultimo).toMatch(/se envió.*no está confirmada/s);
+    expect(transport.ultimo).not.toContain("No pude");
+  });
+
+  it("/abrir sin recibo avisa que la tx salió y no invita a repetir a ciegas", async () => {
+    await guardar(store, {
+      ...crearArmado({ id: "a3f", chatId: CHAT, creatorId: ANA.userId, deposito: 25, plazo: 1 }),
+      participantes: [ANA, BETO],
+    });
+    chain.crearReto = async () => {
+      throw new EnvioFallidoError("createChallenge", new Error("Timed out"), HASH_TX);
+    };
+
+    await handleAbrir(deps, CHAT, ANA.userId, "a3f");
+
+    expect(transport.ultimo).toMatch(/se envió.*no está confirmada/s);
+    expect(transport.ultimo).toContain("revisá esa tx");
+    expect(transport.ultimo).not.toContain("No pude");
+    expect(await leer(store, CHAT, "a3f")).not.toBeNull();
+  });
+
+  it("sin cadena configurada el reto no queda trabado: al configurarla se resuelve", async () => {
+    deps = { ...deps, chain: undefined };
+    await votar();
+    expect(transport.ultimo).toContain("no tengo la cadena configurada");
+
+    deps = { ...deps, chain };
+    await handleConfirmar(deps, CHAT, CARLA.userId, ["0", "@carla"], false);
+
+    expect(chain.escrituras).toHaveLength(1);
+    expect(transport.ultimo).toContain("resuelto");
   });
 });
 

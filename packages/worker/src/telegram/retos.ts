@@ -25,7 +25,7 @@ import {
 } from "./assembly";
 import type { Assembly } from "./assembly";
 import { describirEstado } from "./chain";
-import { describirErrorDeContrato } from "./errores";
+import { describirErrorDeContrato, EnvioFallidoError } from "./errores";
 import type { ChainClient } from "./chain";
 import { keys, readJson, writeJson } from "./store";
 import type { KeyValueStore } from "./store";
@@ -66,6 +66,9 @@ const HISTORIAL_VACIO: Historial = { jugados: 0, ganados: 0, totalMovido: 0 };
 const SIN_LEDGER = "No tengo dónde guardar el conteo. Avisale a quien administra el bot.";
 const SIN_CADENA =
   "No tengo la cadena configurada, así que no puedo escribir el reto. Avisale a quien administra el bot.";
+
+/** La tx llegó a difundirse: no se puede decir que la operación no se hizo. */
+const quedoDifundida = (error: unknown): boolean => error instanceof EnvioFallidoError && error.txHash !== undefined;
 
 // ─── /nuevo ──────────────────────────────────────────────────────────────────
 
@@ -237,7 +240,11 @@ export async function handleAbrir(
     // `ParticipantIsZeroAddress`, …): se traducen a algo accionable en vez de
     // volcarle al usuario el error crudo de viem.
     const motivo = describirErrorDeContrato(error);
-    await responder(`No pude escribir en la cadena: ${escapeHtml(motivo)}\nEl armado sigue intacto.`);
+    await responder(
+      quedoDifundida(error)
+        ? `⏳ ${escapeHtml(motivo)}\nEl reto puede crearse igual: revisá esa tx antes de volver a <code>/abrir</code>. El armado sigue guardado.`
+        : `No pude escribir en la cadena: ${escapeHtml(motivo)}\nEl armado sigue intacto.`,
+    );
   }
 }
 
@@ -498,7 +505,16 @@ function renderResolucion(reto: RetoRegistrado, resultado: ResolucionResultado):
     case "already_confirmed":
       return YA_RESUELTO;
     case "in_progress":
+      if (resultado.phase === "submitted") {
+        return `⏳ La transacción del reto #${reto.challengeId} se envió y todavía no está confirmada: la resolución sigue en curso. Probá <code>/reintentar ${reto.challengeId}</code> en unos 3 minutos.`;
+      }
       return `⏳ La resolución del reto #${reto.challengeId} ya está en curso. Esperá unos segundos y mirá <code>/estado ${reto.challengeId}</code>.`;
+    case "unconfirmed":
+      return [
+        `⏳ La transacción del reto #${reto.challengeId} se envió pero todavía no está confirmada.`,
+        `<code>${escapeHtml(resultado.txHash)}</code>`,
+        `En unos 3 minutos usá <code>/reintentar ${reto.challengeId}</code>: si ya se minó, se registra sin enviar otra; si no, se reenvía.`,
+      ].join("\n");
     case "not_ready":
       return "Todavía no hay consenso en este reto, así que no hay nada que resolver.";
     case "failed":
@@ -598,7 +614,9 @@ export async function handleReembolso(
     // El caso más común: todavía no venció el plazo y el contrato revierte con
     // `DeadlineNotReached`, que el traductor ya convierte en algo legible.
     const motivo = describirErrorDeContrato(error);
-    await responder(`No pude reembolsar: ${escapeHtml(motivo)}`);
+    await responder(
+      quedoDifundida(error) ? `⏳ ${escapeHtml(motivo)}` : `No pude reembolsar: ${escapeHtml(motivo)}`,
+    );
   }
 }
 

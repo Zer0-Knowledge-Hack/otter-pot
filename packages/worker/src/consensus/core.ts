@@ -70,7 +70,7 @@ export interface ChallengeStatus {
   consensusReached: boolean;
   winner?: WalletAddress;
   phase: Phase;
-  /** Present when `submitted` or `confirmed` with a broadcast tx. */
+  /** Last broadcast tx, when known. */
   txHash?: string;
   /** Present when `failed`. */
   failureReason?: string;
@@ -165,7 +165,8 @@ export function beginSubmit(state: LedgerState, now: number): Transition<BeginSu
       phase: "submitting",
       attempt,
       leaseUntil: now + LEASE_MS,
-      txHash: null,
+      // A lease lost in flight keeps the hash: that tx was broadcast and may still have mined.
+      txHash: inFlight ? state.txHash : null,
       failureReason: null,
     },
     result: { granted: true, attempt, winner: effective.winner },

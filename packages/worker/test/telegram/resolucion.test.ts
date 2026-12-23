@@ -5,7 +5,8 @@ import { resolverEnCadena } from "../../src/telegram/resolucion";
 import type { ResolucionDeps } from "../../src/telegram/resolucion";
 import type { Historial, RetoRegistrado } from "../../src/telegram/retos";
 import { InMemoryStore, keys, readJson } from "../../src/telegram/store";
-import type { ChainClient } from "../../src/telegram/chain";
+import type { ChainClient, OpcionesDeEscritura } from "../../src/telegram/chain";
+import { EnvioFallidoError, TransaccionRevertidaError } from "../../src/telegram/errores";
 import type { Address, Hex } from "viem";
 
 const CHAT = -100;
@@ -28,7 +29,6 @@ const RETO: RetoRegistrado = {
 /** Cadena falsa con el estado on-chain, el recibo y los fallos configurables. */
 class CadenaFalsa implements ChainClient {
   readonly escrituras: { fn: string; args: readonly unknown[] }[] = [];
-  readonly esperas: { hash: Hex; timeoutMs: number }[] = [];
   poolAddress = "0x4444444444444444444444444444444444444444" as Address;
   estado = 1;
   recibo: "success" | "reverted" | Error = "success";
@@ -37,14 +37,15 @@ class CadenaFalsa implements ChainClient {
   /** Pausa el envío para forzar el solape de dos llamadas concurrentes. */
   demoraEnvioMs = 0;
 
-  writer = {
-    writeContract: async (call: { functionName: string; args: readonly unknown[] }): Promise<Hex> => {
-      if (this.demoraEnvioMs > 0) await new Promise((r) => setTimeout(r, this.demoraEnvioMs));
-      if (this.errorAlEnviar) throw this.errorAlEnviar;
-      this.escrituras.push({ fn: call.functionName, args: call.args });
-      return TX;
-    },
-  };
+  async confirmarResultado(challengeId: bigint, ganador: Address, opciones?: OpcionesDeEscritura): Promise<Hex> {
+    if (this.demoraEnvioMs > 0) await new Promise((r) => setTimeout(r, this.demoraEnvioMs));
+    if (this.errorAlEnviar) throw this.errorAlEnviar;
+    this.escrituras.push({ fn: "confirmResult", args: [challengeId, ganador] });
+    await opciones?.alEnviar?.(TX);
+    if (this.recibo instanceof Error) throw new EnvioFallidoError("confirmResult", this.recibo, TX);
+    if (this.recibo === "reverted") throw new TransaccionRevertidaError("confirmResult", TX);
+    return TX;
+  }
 
   async crearReto(): Promise<{ challengeId: bigint; txHash: Hex }> {
     return { challengeId: 0n, txHash: "0xdef" as Hex };
@@ -52,11 +53,6 @@ class CadenaFalsa implements ChainClient {
   async estadoDeReto(): Promise<number> {
     if (this.errorAlLeerEstado) throw this.errorAlLeerEstado;
     return this.estado;
-  }
-  async esperarRecibo(hash: Hex, timeoutMs: number): Promise<"success" | "reverted"> {
-    this.esperas.push({ hash, timeoutMs });
-    if (this.recibo instanceof Error) throw this.recibo;
-    return this.recibo;
   }
   async escalarUsdc(monto: number): Promise<bigint> {
     return BigInt(monto) * 1_000_000n;
@@ -99,7 +95,6 @@ describe("resolverEnCadena", () => {
     expect(chain.escrituras).toHaveLength(1);
     expect(chain.escrituras[0]?.fn).toBe("confirmResult");
     expect(String(chain.escrituras[0]?.args[1]).toLowerCase()).toBe(CARLA.wallet.toLowerCase());
-    expect(chain.esperas).toEqual([{ hash: TX, timeoutMs: 90_000 }]);
     expect(await consensus.getStatus("0")).toMatchObject({ phase: "confirmed", txHash: TX });
   });
 
@@ -152,7 +147,6 @@ describe("resolverEnCadena", () => {
       winner: CARLA.wallet,
     });
     expect(chain.escrituras).toHaveLength(0);
-    expect(chain.esperas).toHaveLength(0);
     const status = await consensus.getStatus("0");
     expect(status.phase).toBe("confirmed");
     expect(status).not.toHaveProperty("txHash");
@@ -181,13 +175,51 @@ describe("resolverEnCadena", () => {
     expect(await historialDe(CARLA.userId)).toBeNull();
   });
 
-  it("timeout del recibo: queda failed(receipt_timeout), la tx enviada no se pierde de vista", async () => {
-    chain.recibo = new Error("Timed out while waiting for transaction");
+  const timeout = (): Error => new Error("Timed out while waiting for transaction");
+
+  it("timeout del recibo: la tx queda sin confirmar, con el hash y el candado tomado", async () => {
+    chain.recibo = timeout();
     const resultado = await resolverEnCadena(deps, RETO);
 
-    expect(resultado).toMatchObject({ kind: "failed", reason: "receipt_timeout" });
+    expect(resultado).toEqual({ kind: "unconfirmed", txHash: TX });
+    expect(await consensus.getStatus("0")).toMatchObject({ phase: "submitted", txHash: TX });
+    expect(await resolverEnCadena(deps, RETO)).toEqual({ kind: "in_progress", phase: "submitted" });
     expect(chain.escrituras).toHaveLength(1);
-    expect((await consensus.getStatus("0")).phase).toBe("failed");
+    expect(await historialDe(CARLA.userId)).toBeNull();
+  });
+
+  it("vencido el lease, si la tx sin confirmar ya se minó se confirma sin reenviar y conserva el hash", async () => {
+    chain.recibo = timeout();
+    await resolverEnCadena(deps, RETO);
+    ahora = T0 + LEASE_MS;
+    chain.estado = 2;
+
+    expect(await resolverEnCadena(deps, RETO)).toMatchObject({ kind: "confirmed", alreadySettled: true });
+    expect(chain.escrituras).toHaveLength(1);
+    expect(await consensus.getStatus("0")).toMatchObject({ phase: "confirmed", txHash: TX });
+  });
+
+  it("vencido el lease, si el reto sigue sin resolverse se reenvía (nunca queda trabado)", async () => {
+    chain.recibo = timeout();
+    await resolverEnCadena(deps, RETO);
+    ahora = T0 + LEASE_MS;
+    chain.recibo = "success";
+
+    expect(await resolverEnCadena(deps, RETO)).toMatchObject({ kind: "confirmed", alreadySettled: false });
+    expect(chain.escrituras).toHaveLength(2);
+  });
+
+  it("si markSubmitted falla y luego vence el recibo, se reintenta guardar el hash y no se libera", async () => {
+    const marcar = consensus.markSubmitted.bind(consensus);
+    let fallas = 1;
+    consensus.markSubmitted = async (...args) => {
+      if (fallas-- > 0) throw new Error("almacenamiento caido");
+      return marcar(...args);
+    };
+    chain.recibo = timeout();
+
+    expect(await resolverEnCadena(deps, RETO)).toEqual({ kind: "unconfirmed", txHash: TX });
+    expect(await consensus.getStatus("0")).toMatchObject({ phase: "submitted", txHash: TX });
   });
 
   it("falla al leer el estado on-chain: aborta ANTES de enviar y deja failed", async () => {

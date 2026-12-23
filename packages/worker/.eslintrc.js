@@ -11,6 +11,7 @@ module.exports = {
         es2021: true,
         worker: true,
     },
+    overrides: [{ files: ["**/*.mjs"], env: { node: true } }],
     rules: {
         // AGENTS.md: no "any" en el módulo que construye transacciones hacia el contrato.
         "@typescript-eslint/no-explicit-any": "error",

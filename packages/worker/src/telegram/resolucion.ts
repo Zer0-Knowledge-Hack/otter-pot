@@ -6,18 +6,18 @@
  * y `/reintentar` comparten una sola ruta y como máximo hay una tx en vuelo por reto.
  *
  * Orden: beginSubmit -> leer `challengeStatus` -> guarda de consenso + envío ->
- * markSubmitted -> esperar recibo -> markConfirmed | markFailed -> historial.
- * El historial se escribe solo cuando `markConfirmed` informa la PRIMERA confirmación.
+ * markSubmitted -> esperar recibo -> releer estado -> markConfirmed | markFailed -> historial.
  *
- * Fuera de alcance (#27): serialización de nonces, unificación de `ChainConfig` y
- * relectura de `Resuelto` posterior al recibo.
+ * Una tx difundida cuyo resultado no se pudo comprobar NO se marca como fallida: queda
+ * `submitted` con su hash y el candado tomado hasta que vence el lease. Recién entonces
+ * `/reintentar` relee el estado on-chain y, si sigue sin resolverse, reenvía.
+ * El historial se escribe solo cuando `markConfirmed` informa la PRIMERA confirmación.
  */
 
-import { RECEIPT_TIMEOUT_MS } from "../consensus/core";
 import type { ConsensusGateway } from "../consensus/gateway";
 import { buildAndSendConfirmResult } from "../confirmTx";
 import type { ChainClient } from "./chain";
-import { describirErrorDeContrato } from "./errores";
+import { describirErrorDeContrato, RetoNoResueltoError, TransaccionRevertidaError } from "./errores";
 import { keys, readJson, writeJson } from "./store";
 import type { KeyValueStore } from "./store";
 import type { Historial, RetoRegistrado } from "./retos";
@@ -43,6 +43,8 @@ export type ResolucionResultado =
   | { kind: "already_confirmed" }
   /** Hay un envío en vuelo con lease vigente. No se hizo nada. */
   | { kind: "in_progress"; phase: string }
+  /** La tx se difundió pero no se pudo comprobar su resultado. El candado sigue tomado. */
+  | { kind: "unconfirmed"; txHash: string }
   /** Todavía no hay consenso. No se hizo nada. */
   | { kind: "not_ready" }
   /** El reto quedó `failed`. `motivo` es legible para el usuario. */
@@ -50,9 +52,6 @@ export type ResolucionResultado =
 
 /** Mensaje legible de cualquier error capturado. */
 const mensajeDe = (error: unknown): string => (error instanceof Error ? error.message : String(error));
-
-const esTimeoutDeRecibo = (error: unknown): boolean =>
-  error instanceof Error && (error.name === "WaitForTransactionReceiptTimeoutError" || /timed out/i.test(error.message));
 
 /** Suma el reto al historial de cada participante, marcando al ganador. */
 export async function registrarEnHistorial(
@@ -111,34 +110,36 @@ export async function resolverEnCadena(deps: ResolucionDeps, reto: RetoRegistrad
     return fallar("refunded_onchain", "El reto ya fue reembolsado en la cadena, así que no se puede resolver.");
   }
 
+  let difundida: string | undefined;
   let txHash: string;
   try {
     // Se reusa la guarda de `confirmTx.ts`: relee el consenso y aborta si el ganador no coincide.
+    // `confirmarResultado` espera el recibo y relee el estado dentro de la cola del operador.
     txHash = await buildAndSendConfirmResult(
       { reader: consensus, challengeId: id, expectedWinner: winner, contractAddress: chain.poolAddress },
-      chain.writer,
+      {
+        writeContract: (call) =>
+          chain.confirmarResultado(call.args[0], call.args[1], {
+            alEnviar: async (hash) => {
+              difundida = hash;
+              await consensus.markSubmitted(id, attempt, hash);
+            },
+          }),
+      },
     );
   } catch (error) {
     const motivo = describirErrorDeContrato(error);
-    return fallar(`send_failed: ${motivo}`, motivo);
-  }
-
-  const submitted = await consensus.markSubmitted(id, attempt, txHash);
-  if (!submitted.ok) return { kind: "in_progress", phase: submitted.phase };
-
-  let recibo: "success" | "reverted";
-  try {
-    recibo = await chain.esperarRecibo(txHash as `0x${string}`, RECEIPT_TIMEOUT_MS);
-  } catch (error) {
-    if (esTimeoutDeRecibo(error)) {
-      return fallar("receipt_timeout", "La transacción no se confirmó a tiempo.");
+    if (error instanceof TransaccionRevertidaError) return fallar("receipt_reverted", motivo);
+    if (error instanceof RetoNoResueltoError) return fallar(`not_resolved: ${motivo}`, motivo);
+    if (difundida === undefined) return fallar(`send_failed: ${motivo}`, motivo);
+    // Se reintenta guardar el hash por si falló en `alEnviar`; si ya estaba, no cambia nada.
+    try {
+      await consensus.markSubmitted(id, attempt, difundida);
+    } catch (fallo) {
+      console.error(`resolucion: no pude guardar el hash ${difundida} del reto ${id}`, fallo);
     }
-    const motivo = mensajeDe(error);
-    return fallar(`receipt_error: ${motivo}`, motivo);
+    return { kind: "unconfirmed", txHash: difundida };
   }
 
-  if (recibo === "reverted") {
-    return fallar("receipt_reverted", "La transacción se revirtió en la cadena.");
-  }
   return confirmar(txHash, false);
 }
