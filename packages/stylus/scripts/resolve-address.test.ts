@@ -23,10 +23,10 @@ test("a variable exported in the shell beats the deployments file on the local c
 });
 
 test("the deployments file beats a value that only comes from .env on the local chain", () => {
-  process.env.TEST_VAULT_ADDRESS = "0xdotenv";
+  process.env["TEST_VAULT_ADDRESS"] = "0xdotenv";
   try {
     assert.equal(resolve(undefined, {}), "0xfile");
   } finally {
-    delete process.env.TEST_VAULT_ADDRESS;
+    delete process.env["TEST_VAULT_ADDRESS"];
   }
 });
