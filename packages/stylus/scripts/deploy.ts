@@ -130,8 +130,8 @@ async function cargoDeploy(
     script.push(`mkdir -p ${TMP_WORKSPACE}/work`);
     script.push(`cp -r '${REPO_ROOT}/rust-toolchain.toml' '${REPO_ROOT}/Stylus.toml' ${TMP_WORKSPACE}/work/`);
     script.push(`mkdir -p ${TMP_WORKSPACE}/work/packages/stylus/`);
-    script.push(`cp -r '${REPO_ROOT}/packages/stylus/contracts' ${TMP_WORKSPACE}/work/packages/stylus/`);
-    script.push(`rm -rf ${TMP_WORKSPACE}/work/packages/stylus/contracts/target`);
+    script.push(`set -o pipefail`);
+    script.push(`tar -C '${REPO_ROOT}/packages/stylus' --exclude=target -cf - contracts | tar -C ${TMP_WORKSPACE}/work/packages/stylus -xf -`);
     script.push(`cd ${TMP_WORKSPACE}/work/packages/stylus/contracts/${name}`);
     script.push(`cp ${TMP_WORKSPACE}/work/Stylus.toml ${TMP_WORKSPACE}/work/rust-toolchain.toml .`);
   }
