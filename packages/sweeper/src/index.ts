@@ -10,24 +10,25 @@ async function handleManualSweep(env: Env): Promise<Response> {
       status: 200,
       headers: { 'content-type': 'application/json' },
     });
-  } catch (e: any) {
-    console.error(`[Sweeper] Error during manual sweep:`, e?.stack || e?.message || e);
+  } catch (e) {
+    const error = e as Error;
+    console.error(`[Sweeper] Error during manual sweep:`, error?.stack || error?.message || e);
     return new Response(
-      JSON.stringify({ error: (e as Error).message || String(e) }),
+      JSON.stringify({ error: error?.message || String(e) }),
       { status: 500, headers: { 'content-type': 'application/json' } }
     );
   }
 }
 
 export default {
-  async scheduled(event: ScheduledEvent, env: Env, ctx: ExecutionContext): Promise<void> {
+  async scheduled(event: ScheduledEvent, env: Env): Promise<void> {
     console.log(`[Sweeper] Cron triggered at ${new Date(event.scheduledTime).toISOString()}`);
 
     try {
       const result = await runSweep(env);
       logSweepResult(result);
-    } catch (e: any) {
-      console.error(`[Sweeper] Fatal error during scheduled execution:`, e.message || e);
+    } catch (e) {
+      console.error(`[Sweeper] Fatal error during scheduled execution:`, (e as Error)?.message || e);
     }
   },
 

@@ -6309,6 +6309,9 @@ __metadata:
   resolution: "@ss/sweeper@workspace:packages/sweeper"
   dependencies:
     "@cloudflare/workers-types": ^4.20240806.0
+    "@typescript-eslint/eslint-plugin": ^6.0.0
+    "@typescript-eslint/parser": ^6.0.0
+    eslint: ^8.0.0
     tsx: ^4.19.2
     typescript: ^5.5.4
     viem: ^2.21.0

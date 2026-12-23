@@ -90,10 +90,10 @@ export async function executeSweep(
       deployTxHash: deployHash,
       realizeYieldTxHash: realizeHash,
     };
-  } catch (error: any) {
+  } catch (error) {
     return {
       action: 'DEPLOYED', // Attempted
-      error: error.message || String(error),
+      error: (error as Error)?.message || String(error),
     };
   }
 }

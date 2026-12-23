@@ -59,6 +59,7 @@
         "worker:lint": "yarn workspace @ss/worker lint",
         "worker:lint:fix": "yarn workspace @ss/worker lint:fix",
         "worker:test": "yarn workspace @ss/worker test",
+        "sweeper:lint": "yarn workspace @ss/sweeper lint",
         "sweeper:dev": "yarn workspace @ss/sweeper dev",
         "sweeper:deploy": "yarn workspace @ss/sweeper deploy",
         "sweeper:test": "yarn workspace @ss/sweeper test",

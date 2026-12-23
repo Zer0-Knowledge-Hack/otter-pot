@@ -46,7 +46,7 @@ async function main() {
   }
 }
 
-main().catch((e: any) => {
-  console.error('[Sweeper] Manual sweep failed:', e?.message || e);
+main().catch((e: unknown) => {
+  console.error('[Sweeper] Manual sweep failed:', (e as Error)?.message || e);
   process.exit(1);
 });
