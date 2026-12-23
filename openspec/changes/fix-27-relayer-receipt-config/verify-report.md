@@ -26,7 +26,7 @@ All 10 requirements and 29 scenarios across the specifications have passed.
   - Zero contract addresses (`0x[0-9a-fA-F]{40}`) in `wrangler.toml`.
   - Zero references to dead `orchestrator` or legacy `ARBITRUM_RPC_URL` path.
   - `CHAIN_ID = "421614"` configured for Arbitrum Sepolia.
-- **Live On-Chain Sepolia Validation**:
+- **Read-only Sepolia checks** (no transaction was sent; a live resolution, task 5.1, is still pending):
   - Arbitrum Sepolia RPC connectivity verified.
   - Operator key format verified (64 hex characters, `0x` prefix handled).
   - Operator address `0xF2783BE1259aBE847AB898F49e60f421742e021D` verified with 0.1911 ETH gas balance.

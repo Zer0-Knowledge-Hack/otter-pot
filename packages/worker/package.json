@@ -7,8 +7,8 @@
     "scripts": {
         "dev": "wrangler dev --local",
         "deploy": "wrangler deploy",
-        "lint": "eslint src test --ext .ts",
-        "lint:fix": "eslint src test --ext .ts --fix",
+        "lint": "eslint src test scripts --ext .ts,.mjs",
+        "lint:fix": "eslint src test scripts --ext .ts,.mjs --fix",
         "test": "vitest run",
         "check-types": "tsc --noEmit",
         "verify:sepolia": "node scripts/verify-sepolia.mjs"

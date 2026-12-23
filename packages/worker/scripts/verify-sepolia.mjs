@@ -28,48 +28,9 @@ function parseEnvFile(filePath) {
   return env;
 }
 
-// Search locations for .dev.vars and .env in current worktree and main repo
-const workerDirs = [
-  path.resolve(__dirname, ".."),
-  path.resolve(__dirname, "../../../../../otter-pot/packages/worker"),
-  "D:/Proyectos/Blockchain/otter-pot/packages/worker",
-];
-const stylusDirs = [
-  path.resolve(__dirname, "../../stylus"),
-  path.resolve(__dirname, "../../../../../otter-pot/packages/stylus"),
-  "D:/Proyectos/Blockchain/otter-pot/packages/stylus",
-];
-
-let loadedEnv = { ...process.env };
-
-for (const dir of workerDirs) {
-  const varsPath = path.join(dir, ".dev.vars");
-  if (fs.existsSync(varsPath)) {
-    const parsed = parseEnvFile(varsPath);
-    for (const [k, v] of Object.entries(parsed)) {
-      if (v) loadedEnv[k] = v;
-    }
-    break;
-  }
-}
-
-for (const dir of stylusDirs) {
-  const envPath = path.join(dir, ".env");
-  if (fs.existsSync(envPath)) {
-    const stylusEnv = parseEnvFile(envPath);
-    if (stylusEnv.PRIVATE_KEY_SEPOLIA && !loadedEnv.OPERATOR_PRIVATE_KEY) {
-      let key = stylusEnv.PRIVATE_KEY_SEPOLIA;
-      if (!key.startsWith("0x") && key.length === 64) key = "0x" + key;
-      loadedEnv.OPERATOR_PRIVATE_KEY = key;
-    }
-    if (stylusEnv.RPC_URL_SEPOLIA && !loadedEnv.CHAIN_RPC_URL) {
-      loadedEnv.CHAIN_RPC_URL = stylusEnv.RPC_URL_SEPOLIA;
-    }
-    if (stylusEnv.USDC_ADDRESS && !loadedEnv.USDC_ADDRESS) {
-      loadedEnv.USDC_ADDRESS = stylusEnv.USDC_ADDRESS;
-    }
-  }
-}
+// Only this package's `.dev.vars`; variables already in the environment take precedence.
+// The deployer/admin key in other packages is never read: the operator is a separate account.
+const loadedEnv = { ...parseEnvFile(path.resolve(__dirname, "../.dev.vars")), ...process.env };
 
 // Default Sepolia fallback if still missing
 if (!loadedEnv.CHAIN_RPC_URL) {
@@ -85,7 +46,15 @@ const PRIVATE_KEY_FORMAT = /^0x[0-9a-fA-F]{64}$/;
 console.log("=== OtterPot Relayer Sepolia Verification ===");
 
 // 1. Validate Config Format
-if (!loadedEnv.CHAIN_RPC_URL || !loadedEnv.CHAIN_RPC_URL.startsWith("http")) {
+function isHttpUrl(value) {
+  try {
+    return ["http:", "https:"].includes(new URL(value).protocol);
+  } catch {
+    return false;
+  }
+}
+
+if (!isHttpUrl(loadedEnv.CHAIN_RPC_URL)) {
   console.error("❌ CHAIN_RPC_URL missing or invalid");
   process.exit(1);
 }
@@ -125,6 +94,14 @@ async function runChecks() {
   const account = privateKeyToAccount(loadedEnv.OPERATOR_PRIVATE_KEY);
   console.log(`✔ Operator Address derived: ${account.address}`);
 
+  // Every check runs, so one failure does not hide the next.
+  let failures = 0;
+  const fail = (message) => {
+    failures += 1;
+    console.error(`❌ ${message}`);
+  };
+  const reason = (err) => err.shortMessage ?? err.message?.slice(0, 80) ?? "unknown";
+
   try {
     const chainId = await publicClient.getChainId();
     if (chainId !== 421614) {
@@ -139,7 +116,7 @@ async function runChecks() {
     // 3. Verify ChallengePool Code
     const poolCode = await publicClient.getBytecode({ address: loadedEnv.CHALLENGE_POOL_ADDRESS });
     if (!poolCode || poolCode === "0x") {
-      console.warn(`⚠️ Warning: No bytecode at CHALLENGE_POOL_ADDRESS (${loadedEnv.CHALLENGE_POOL_ADDRESS})`);
+      fail(`No bytecode at CHALLENGE_POOL_ADDRESS (${loadedEnv.CHALLENGE_POOL_ADDRESS})`);
     } else {
       console.log(`✔ ChallengePool contract exists on-chain (${poolCode.length / 2 - 1} bytes)`);
 
@@ -151,16 +128,19 @@ async function runChecks() {
           functionName: "isOperator",
           args: [account.address],
         });
-        console.log(`✔ isOperator(${account.address}): ${isOperator}`);
+        if (isOperator) console.log(`✔ isOperator(${account.address}): true`);
+        else fail(`isOperator(${account.address}) is false: the pool owner must call addOperator`);
       } catch (err) {
-        console.log(`ℹ Note: isOperator query returned: ${err.message?.slice(0, 80) ?? "unknown"}`);
+        fail(`isOperator query failed: ${reason(err)}`);
       }
     }
 
     // 4. Verify USDC Code
     const usdcChecksummed = getAddress(loadedEnv.USDC_ADDRESS);
     const usdcCode = await publicClient.getBytecode({ address: usdcChecksummed });
-    if (usdcCode && usdcCode !== "0x") {
+    if (!usdcCode || usdcCode === "0x") {
+      fail(`No bytecode at USDC_ADDRESS (${usdcChecksummed})`);
+    } else {
       try {
         const decimals = await publicClient.readContract({
           address: usdcChecksummed,
@@ -169,10 +149,14 @@ async function runChecks() {
         });
         console.log(`✔ USDC Contract: Decimals = ${decimals}`);
       } catch (err) {
-        console.log(`ℹ Note: USDC decimals query: ${err.message?.slice(0, 80) ?? "unknown"}`);
+        fail(`USDC decimals query failed: ${reason(err)}`);
       }
     }
 
+    if (failures > 0) {
+      console.error(`\n${failures} check(s) failed.`);
+      process.exit(1);
+    }
     console.log("\nAll network and configuration verifications completed successfully!");
     process.exit(0);
   } catch (err) {
