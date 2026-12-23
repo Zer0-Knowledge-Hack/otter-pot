@@ -25,9 +25,12 @@ import { ethers } from "ethers";
 import type { ContractTransactionResponse, Wallet } from "ethers";
 import * as fs from "fs";
 import * as path from "path";
-import { parseArgs, resolveTarget, getSigner, LOCAL_CHAIN_ID } from "./otter";
+import { parseArgs, resolveTarget, getSigner } from "./otter";
+import { resolveAddress } from "./resolve-address";
 import { config as dotenvConfig } from "dotenv";
 
+// Taken before loading .env: an exported variable beats the deployments file.
+const shellEnv = { ...process.env };
 const envPath = path.resolve(__dirname, "../.env");
 if (fs.existsSync(envPath)) {
   dotenvConfig({ path: envPath });
@@ -68,45 +71,15 @@ interface InitStrategy {
   setVault(vault: string, overrides?: ethers.Overrides): Promise<ContractTransactionResponse>;
 }
 
-function resolveAddress(flag: string | undefined, envName: string, chainId: number, deployKey: string): string | undefined {
-  if (flag) return flag;
-  if (chainId === LOCAL_CHAIN_ID || deployKey.startsWith("mock_")) {
-    const file = path.resolve(__dirname, `../deployments/${chainId}_latest.json`);
-    if (fs.existsSync(file)) {
-      try {
-        const data: unknown = JSON.parse(fs.readFileSync(file, "utf8"));
-        const record = data as Record<string, { address?: unknown }>;
-        const entry = record[deployKey];
-        if (entry && typeof entry.address === "string") return entry.address;
-      } catch {
-        /* deployments opcional */
-      }
-    }
-  }
-  if (process.env[envName]) return process.env[envName];
-  const file = path.resolve(__dirname, `../deployments/${chainId}_latest.json`);
-  if (fs.existsSync(file)) {
-    try {
-      const data: unknown = JSON.parse(fs.readFileSync(file, "utf8"));
-      const record = data as Record<string, { address?: unknown }>;
-      const entry = record[deployKey];
-      if (entry && typeof entry.address === "string") return entry.address;
-    } catch {
-      /* deployments opcional */
-    }
-  }
-  return undefined;
-}
-
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
   const target = resolveTarget(args);
   const rateBps = BigInt(args["rate"] ?? "500"); // 500 bps = 5 %
 
-  const usdcAddr = resolveAddress(args["usdc"], "USDC_ADDRESS", target.chainId, "mock_usdc");
-  const poolAddr = resolveAddress(args["pool"], "POOL_ADDRESS", target.chainId, "challenge_pool");
-  const vaultAddr = resolveAddress(args["vault"], "VAULT_ADDRESS", target.chainId, "treasury_vault");
-  const strategyAddr = resolveAddress(args["strategy"], "STRATEGY_ADDRESS", target.chainId, target.isLocal ? "mock_strategy" : "aave_strategy");
+  const usdcAddr = resolveAddress(args["usdc"], "USDC_ADDRESS", target.chainId, "mock_usdc", shellEnv);
+  const poolAddr = resolveAddress(args["pool"], "POOL_ADDRESS", target.chainId, "challenge_pool", shellEnv);
+  const vaultAddr = resolveAddress(args["vault"], "VAULT_ADDRESS", target.chainId, "treasury_vault", shellEnv);
+  const strategyAddr = resolveAddress(args["strategy"], "STRATEGY_ADDRESS", target.chainId, target.isLocal ? "mock_strategy" : "aave_strategy", shellEnv);
 
   for (const [name, addr] of [
     ["USDC", usdcAddr],

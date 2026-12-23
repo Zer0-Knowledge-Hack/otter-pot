@@ -169,8 +169,10 @@ async function initContracts(
         usdcAddr,
         ["function init(string,string,uint256) returns ()"],
         owner,
-      );
-      const tx = await (mockUsdc as any).init("USD Coin", "USDC", 6);
+      ) as unknown as {
+        init(name: string, symbol: string, decimals: number): Promise<ContractTransactionResponse>;
+      };
+      const tx = await mockUsdc.init("USD Coin", "USDC", 6);
       await tx.wait();
       console.log("    ✔ ok");
     } catch (err) {
