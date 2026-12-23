@@ -9,6 +9,7 @@ use alloy_sol_types::{sol, SolCall};
 use stylus_sdk::call;
 
 use super::TreasuryVault;
+use crate::logic::{self, BalanceRead};
 
 sol! {
     interface IStrategy {
@@ -53,25 +54,17 @@ pub fn strategy_withdraw(
     let data = IStrategy::withdrawCall { amount }.abi_encode();
     let out =
         call::call(contract, strategy, &data).map_err(|_| b"strategy_withdraw_failed".to_vec())?;
-    Ok(read_u256(&out))
+    logic::decode_withdrawn(&out).map_err(|e| e.to_vec())
 }
 
-/// Valor actual bajo gestión de la estrategia, en USDC (aUSDC).
+/// Failure-aware read of the value under management: distinguishes "no strategy"
+/// from a failed or short read so callers never assume zero.
 #[allow(deprecated)]
-pub fn strategy_balance_of(contract: &TreasuryVault, strategy: Address) -> U256 {
+pub fn try_strategy_balance_of(contract: &TreasuryVault, strategy: Address) -> BalanceRead {
     if strategy == Address::ZERO {
-        return U256::ZERO;
+        return BalanceRead::NoStrategy;
     }
     let data = IStrategy::balanceOfCall {}.abi_encode();
-    match call::static_call(contract, strategy, &data) {
-        Ok(out) => read_u256(&out),
-        Err(_) => U256::ZERO,
-    }
-}
-
-fn read_u256(data: &[u8]) -> U256 {
-    if data.len() < 32 {
-        return U256::ZERO;
-    }
-    U256::from_be_slice(&data[..32])
+    let out = call::static_call(contract, strategy, &data).ok();
+    BalanceRead::from_return(out.as_deref())
 }

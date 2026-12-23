@@ -107,7 +107,6 @@ const useCases = [
   { icon: Code2, key: "hackathons" },
 ] as const;
 
-
 const team = [
   { name: "Moises David Cisneros Laura", role: "blockchain" },
   { name: "Luishiño Pericena Choque", role: "frontend" },
@@ -266,7 +265,9 @@ export function LandingPage() {
             <span aria-hidden="true" className="hidden h-6 w-px bg-otter-border sm:block" />
             {/* /app/ (login + dashboard) is a follow-up PR; point Sign in at the deposit page until it exists. */}
             <Link href="/depositar/" className="hidden sm:block">
-              <Button size="sm" variant="secondary">{t("nav.signIn")}</Button>
+              <Button size="sm" variant="secondary">
+                {t("nav.signIn")}
+              </Button>
             </Link>
             <Button
               type="button"
@@ -290,29 +291,43 @@ export function LandingPage() {
 
       {menuOpen ? (
         <div className="fixed inset-0 z-[60] lg:hidden">
-          <button type="button" className="absolute inset-0 bg-black/50" aria-label={t("nav.closeMenu")} onClick={() => setMenuOpen(false)} />
+          <button
+            type="button"
+            className="absolute inset-0 bg-black/50"
+            aria-label={t("nav.closeMenu")}
+            onClick={() => setMenuOpen(false)}
+          />
           <aside className="absolute inset-y-0 right-0 flex w-[min(18rem,88vw)] flex-col border-l border-otter-border bg-otter-card p-4 shadow-xl">
             <div className="mb-4 flex items-center justify-between">
               <OtterLogo size={36} />
-              <button type="button" className="rounded-lg p-2 text-otter-muted" onClick={() => setMenuOpen(false)} aria-label={t("nav.closeMenu")}>
+              <button
+                type="button"
+                className="rounded-lg p-2 text-otter-muted"
+                onClick={() => setMenuOpen(false)}
+                aria-label={t("nav.closeMenu")}
+              >
                 <X className="h-5 w-5" />
               </button>
             </div>
             <nav className="flex flex-col gap-1 text-sm">
-              {[...headerLinks, ["#bot", "nav.botGuide"] as const, ["#contacto", "nav.contact"] as const].map(([href, key]) => [href, t(key)]).map(([href, label]) => (
-                <a
-                  key={href}
-                  href={href}
-                  onClick={() => setMenuOpen(false)}
-                  className="rounded-xl px-3 py-2.5 text-otter-muted hover:bg-otter-surface hover:text-otter-text"
-                >
-                  {label}
-                </a>
-              ))}
+              {[...headerLinks, ["#bot", "nav.botGuide"] as const, ["#contacto", "nav.contact"] as const]
+                .map(([href, key]) => [href, t(key)])
+                .map(([href, label]) => (
+                  <a
+                    key={href}
+                    href={href}
+                    onClick={() => setMenuOpen(false)}
+                    className="rounded-xl px-3 py-2.5 text-otter-muted hover:bg-otter-surface hover:text-otter-text"
+                  >
+                    {label}
+                  </a>
+                ))}
             </nav>
             <div className="mt-auto space-y-2 pt-6">
               <Link href="/depositar/" className="block" onClick={() => setMenuOpen(false)}>
-                <Button variant="secondary" className="w-full">{t("nav.signIn")}</Button>
+                <Button variant="secondary" className="w-full">
+                  {t("nav.signIn")}
+                </Button>
               </Link>
               <Button
                 type="button"
@@ -346,9 +361,7 @@ export function LandingPage() {
           <div className="relative order-2 md:order-1 animate-[fadeUp_0.6s_ease]">
             <div className="mb-4 flex items-center gap-3 md:hidden">
               <Image src="/otter-logo.png" alt="OtterPot" width={56} height={56} priority className="rounded-2xl" />
-              <p className="text-xs font-semibold uppercase tracking-[0.18em] text-otter-action">
-                {t("hero.eyebrow")}
-              </p>
+              <p className="text-xs font-semibold uppercase tracking-[0.18em] text-otter-action">{t("hero.eyebrow")}</p>
             </div>
             <p className="hidden text-[11px] font-semibold uppercase tracking-[0.2em] text-otter-action md:block">
               {t("hero.eyebrow")}
@@ -356,9 +369,7 @@ export function LandingPage() {
             <h1 className="mt-2 text-[1.75rem] font-bold leading-[1.12] tracking-tight sm:text-4xl md:mt-3 md:text-5xl">
               {t("hero.title")}
             </h1>
-            <p className="mt-3 max-w-lg text-sm leading-relaxed text-otter-muted sm:text-base">
-              {t("hero.subtitle")}
-            </p>
+            <p className="mt-3 max-w-lg text-sm leading-relaxed text-otter-muted sm:text-base">{t("hero.subtitle")}</p>
             <div className="mt-5 flex flex-col gap-2.5 sm:mt-7 sm:flex-row sm:flex-wrap">
               <Button
                 type="button"
@@ -375,24 +386,48 @@ export function LandingPage() {
               </a>
             </div>
             <p className="mt-3 text-xs text-otter-muted">
-            <span className="font-semibold text-otter-action">{t("hero.install")}</span>{" "}
-
+              <span className="font-semibold text-otter-action">{t("hero.install")}</span>{" "}
             </p>
             <div className="mt-4 grid grid-cols-2 gap-2 sm:flex sm:flex-wrap">
-              <Button type="button" size="sm" variant="telegram" className="w-full sm:w-auto" onClick={() => openTelegramUrl(config.telegramBotUrl)}>
+              <Button
+                type="button"
+                size="sm"
+                variant="telegram"
+                className="w-full sm:w-auto"
+                onClick={() => openTelegramUrl(config.telegramBotUrl)}
+              >
                 <Send className="h-3.5 w-3.5" /> {bot}
               </Button>
-              <Button type="button" size="sm" variant="secondary" className="w-full sm:w-auto" onClick={() => openTelegramUrl(config.telegramGroupUrl)}>
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                className="w-full sm:w-auto"
+                onClick={() => openTelegramUrl(config.telegramGroupUrl)}
+              >
                 <Users className="h-3.5 w-3.5" /> {t("hero.group")}
               </Button>
-              <Button type="button" size="sm" variant="ghost" className="w-full sm:w-auto" onClick={() => openTelegramUrl(config.telegramMiniAppUrl)}>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="w-full sm:w-auto"
+                onClick={() => openTelegramUrl(config.telegramMiniAppUrl)}
+              >
                 {t("hero.miniApp")}
               </Button>
             </div>
           </div>
           <div className="relative order-1 md:order-2 animate-[fadeUp_0.7s_ease]">
             <div className="mx-auto hidden max-w-[7rem] md:mb-4 md:block">
-              <Image src="/otter-logo.png" alt={t("hero.mascotAlt")} width={112} height={112} priority className="mx-auto rounded-3xl shadow-lg" />
+              <Image
+                src="/otter-logo.png"
+                alt={t("hero.mascotAlt")}
+                width={112}
+                height={112}
+                priority
+                className="mx-auto rounded-3xl shadow-lg"
+              />
             </div>
             <HeroProductArt className="mx-auto h-auto w-full max-w-xs sm:max-w-md" labels={heroArtLabels} />
           </div>
@@ -405,7 +440,9 @@ export function LandingPage() {
             <p className="text-xs font-semibold uppercase tracking-[0.18em] text-otter-muted">{t("builtOn")}</p>
             <div className="mt-4 flex flex-wrap items-center justify-center gap-x-6 gap-y-2 sm:gap-x-8">
               {partners.map(p => (
-                <span key={p} className="text-xs font-bold tracking-wide text-otter-text/80 sm:text-sm">{p}</span>
+                <span key={p} className="text-xs font-bold tracking-wide text-otter-text/80 sm:text-sm">
+                  {p}
+                </span>
               ))}
             </div>
           </div>
@@ -414,9 +451,7 @@ export function LandingPage() {
         <section id="producto" className="mx-auto max-w-6xl px-4 py-12 md:py-16">
           <div className="mx-auto max-w-2xl text-center">
             <h2 className="text-2xl font-bold tracking-tight sm:text-3xl md:text-4xl">{t("product.title")}</h2>
-            <p className="mt-3 text-sm text-otter-muted sm:text-base">
-              {t("product.subtitle")}
-            </p>
+            <p className="mt-3 text-sm text-otter-muted sm:text-base">{t("product.subtitle")}</p>
           </div>
           <div className="mt-8 grid gap-3 sm:mt-10 sm:gap-5 md:grid-cols-3">
             {pillars.map(({ icon: Icon, key }) => (
@@ -482,7 +517,13 @@ export function LandingPage() {
                       <Play className="h-3.5 w-3.5" /> {t("botGuide.watchVideo")}
                     </Button>
                   </a>
-                  <Button type="button" size="sm" variant="telegram" className="h-9 px-4 text-sm" onClick={() => openTelegramUrl(config.telegramBotUrl)}>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="telegram"
+                    className="h-9 px-4 text-sm"
+                    onClick={() => openTelegramUrl(config.telegramBotUrl)}
+                  >
                     <Send className="h-3.5 w-3.5" /> {t("botGuide.openBot", { bot })}
                   </Button>
                 </div>
@@ -491,18 +532,14 @@ export function LandingPage() {
           </div>
         </section>
 
-        <section id="presentacion"className="border-y border-otter-border bg-otter-bg py-12 md:py-16">
+        <section id="presentacion" className="border-y border-otter-border bg-otter-bg py-12 md:py-16">
           <div className="mx-auto max-w-6xl px-4">
             <div className="mx-auto max-w-2xl text-center">
               <p className="text-[11px] font-semibold uppercase tracking-[0.2em] text-otter-action">
                 {t("demo.eyebrow")}
               </p>
-              <h2 className="mt-2 text-2xl font-bold tracking-tight sm:text-3xl md:text-4xl">
-                {t("demo.title")}
-              </h2>
-              <p className="mt-3 text-sm text-otter-muted">
-                {t("demo.subtitle")}
-              </p>
+              <h2 className="mt-2 text-2xl font-bold tracking-tight sm:text-3xl md:text-4xl">{t("demo.title")}</h2>
+              <p className="mt-3 text-sm text-otter-muted">{t("demo.subtitle")}</p>
             </div>
             <div className="mt-8 grid gap-5 lg:grid-cols-5 lg:items-start">
               <div className="overflow-hidden rounded-2xl border border-otter-border bg-otter-card lg:col-span-3">
@@ -583,12 +620,8 @@ export function LandingPage() {
                   {t("community.eyebrow")}
                 </p>
               </div>
-              <h2 className="text-2xl font-bold tracking-tight sm:text-3xl md:text-4xl">
-                {t("community.title")}
-              </h2>
-              <p className="mt-3 text-sm text-otter-muted sm:text-base">
-                {t("community.subtitle", { bot })}
-              </p>
+              <h2 className="text-2xl font-bold tracking-tight sm:text-3xl md:text-4xl">{t("community.title")}</h2>
+              <p className="mt-3 text-sm text-otter-muted sm:text-base">{t("community.subtitle", { bot })}</p>
               <div className="mt-4 overflow-hidden rounded-2xl border border-otter-border">
                 <Image
                   src="/telegram-friends.jpg"
@@ -599,10 +632,22 @@ export function LandingPage() {
                 />
               </div>
               <div className="mt-5 flex flex-col gap-2.5 sm:flex-row">
-                <Button type="button" size="sm" variant="telegram" className="h-9 w-full px-4 text-sm sm:w-auto" onClick={() => openTelegramUrl(config.telegramGroupUrl)}>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="telegram"
+                  className="h-9 w-full px-4 text-sm sm:w-auto"
+                  onClick={() => openTelegramUrl(config.telegramGroupUrl)}
+                >
                   <Users className="h-3.5 w-3.5" /> {t("community.joinGroup")}
                 </Button>
-                <Button type="button" size="sm" variant="secondary" className="h-9 w-full px-4 text-sm sm:w-auto" onClick={() => openTelegramUrl(config.telegramBotUrl)}>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  className="h-9 w-full px-4 text-sm sm:w-auto"
+                  onClick={() => openTelegramUrl(config.telegramBotUrl)}
+                >
                   <Send className="h-3.5 w-3.5" /> {bot}
                 </Button>
               </div>
@@ -671,7 +716,10 @@ export function LandingPage() {
             <h2 className="text-center text-2xl font-bold tracking-tight sm:text-3xl md:text-4xl">{t("team.title")}</h2>
             <div className="mt-8 grid grid-cols-2 gap-2.5 sm:gap-3 lg:grid-cols-4">
               {team.map(({ name, role }) => (
-                <article key={name} className="rounded-2xl border border-otter-border bg-otter-card p-4 text-center sm:p-5">
+                <article
+                  key={name}
+                  className="rounded-2xl border border-otter-border bg-otter-card p-4 text-center sm:p-5"
+                >
                   <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-otter-action/15 text-sm font-bold text-otter-action">
                     {initials(name)}
                   </div>
@@ -719,9 +767,7 @@ export function LandingPage() {
           <div className="grid gap-8 md:grid-cols-2 md:gap-10">
             <div>
               <h2 className="text-2xl font-bold tracking-tight sm:text-3xl">{t("contact.title")}</h2>
-              <p className="mt-3 text-sm text-otter-muted">
-                {t("contact.subtitle")}
-              </p>
+              <p className="mt-3 text-sm text-otter-muted">{t("contact.subtitle")}</p>
               <ul className="mt-5 space-y-3 text-sm text-otter-muted">
                 <li className="flex items-center gap-2">
                   <Mail className="h-4 w-4 text-otter-action" /> {config.contactEmail}
@@ -730,7 +776,11 @@ export function LandingPage() {
                   <MapPin className="h-4 w-4 text-otter-action" /> {t("contact.location")}
                 </li>
                 <li>
-                  <button type="button" onClick={() => openTelegramUrl(config.telegramGroupUrl)} className="flex items-center gap-2 hover:text-otter-text">
+                  <button
+                    type="button"
+                    onClick={() => openTelegramUrl(config.telegramGroupUrl)}
+                    className="flex items-center gap-2 hover:text-otter-text"
+                  >
                     <Users className="h-4 w-4 text-otter-action" /> {t("contact.telegramGroup")}
                   </button>
                 </li>
@@ -739,7 +789,10 @@ export function LandingPage() {
                 <p className="mt-4 text-xs font-medium text-otter-action">{t("contact.notConfigured")}</p>
               ) : null}
             </div>
-            <form onSubmit={e => void onContact(e)} className="space-y-3 rounded-2xl border border-otter-border bg-otter-card p-5 sm:p-6">
+            <form
+              onSubmit={e => void onContact(e)}
+              className="space-y-3 rounded-2xl border border-otter-border bg-otter-card p-5 sm:p-6"
+            >
               <label className="block text-sm">
                 <span className="mb-1.5 block text-otter-muted">{t("contact.name")}</span>
                 <input
@@ -781,14 +834,31 @@ export function LandingPage() {
 
         <section className="border-t border-otter-border bg-otter-card py-12 md:py-16">
           <div className="mx-auto max-w-3xl px-4 text-center">
-            <Image src="/otter-logo.png" alt={t("finalCta.mascotAlt")} width={64} height={64} className="mx-auto rounded-2xl" />
+            <Image
+              src="/otter-logo.png"
+              alt={t("finalCta.mascotAlt")}
+              width={64}
+              height={64}
+              className="mx-auto rounded-2xl"
+            />
             <h2 className="mt-4 text-2xl font-bold tracking-tight sm:text-3xl">{t("finalCta.title")}</h2>
             <p className="mt-3 text-sm text-otter-muted">{t("finalCta.subtitle")}</p>
             <div className="mt-6 flex flex-col justify-center gap-2.5 sm:flex-row sm:flex-wrap">
-              <Button size="lg" type="button" className="w-full sm:w-auto" onClick={() => openTelegramUrl(config.telegramBotUrl)}>
+              <Button
+                size="lg"
+                type="button"
+                className="w-full sm:w-auto"
+                onClick={() => openTelegramUrl(config.telegramBotUrl)}
+              >
                 {t("finalCta.primary")}
               </Button>
-              <Button size="lg" variant="telegram" type="button" className="w-full sm:w-auto" onClick={() => openTelegramUrl(config.telegramGroupUrl)}>
+              <Button
+                size="lg"
+                variant="telegram"
+                type="button"
+                className="w-full sm:w-auto"
+                onClick={() => openTelegramUrl(config.telegramGroupUrl)}
+              >
                 {t("finalCta.group")}
               </Button>
             </div>
@@ -813,12 +883,7 @@ export function LandingPage() {
               {t("nav.signIn")}
             </Button>
           </Link>
-          <Button
-            type="button"
-            size="sm"
-            className="flex-1"
-            onClick={() => openTelegramUrl(config.telegramBotUrl)}
-          >
+          <Button type="button" size="sm" className="flex-1" onClick={() => openTelegramUrl(config.telegramBotUrl)}>
             {t("mobileBar.start")}
           </Button>
         </div>
@@ -828,18 +893,26 @@ export function LandingPage() {
         <div className="mx-auto grid max-w-6xl gap-8 px-4 sm:grid-cols-2 lg:grid-cols-4 lg:gap-10">
           <div className="lg:col-span-2">
             <BrandLockup />
-            <p className="mt-3 max-w-xs text-sm text-otter-muted">
-              {t("footer.tagline")}
-            </p>
+            <p className="mt-3 max-w-xs text-sm text-otter-muted">{t("footer.tagline")}</p>
           </div>
           <div>
             <p className="text-sm font-bold">{t("footer.productHeading")}</p>
             <ul className="mt-3 space-y-2 text-sm text-otter-muted">
-              <li><a href="#producto">{t("footer.whatIs")}</a></li>
-              <li><a href="#como">{t("footer.howItWorks")}</a></li>
-              <li><a href="#presentacion">{t("footer.demo")}</a></li>
               <li>
-                <button type="button" className="hover:text-otter-text" onClick={() => openTelegramUrl(config.telegramBotUrl)}>
+                <a href="#producto">{t("footer.whatIs")}</a>
+              </li>
+              <li>
+                <a href="#como">{t("footer.howItWorks")}</a>
+              </li>
+              <li>
+                <a href="#presentacion">{t("footer.demo")}</a>
+              </li>
+              <li>
+                <button
+                  type="button"
+                  className="hover:text-otter-text"
+                  onClick={() => openTelegramUrl(config.telegramBotUrl)}
+                >
                   {t("footer.start")}
                 </button>
               </li>
@@ -849,12 +922,20 @@ export function LandingPage() {
             <p className="text-sm font-bold">{t("footer.communityHeading")}</p>
             <ul className="mt-3 space-y-2 text-sm text-otter-muted">
               <li>
-                <button type="button" className="hover:text-otter-text" onClick={() => openTelegramUrl(config.telegramGroupUrl)}>
+                <button
+                  type="button"
+                  className="hover:text-otter-text"
+                  onClick={() => openTelegramUrl(config.telegramGroupUrl)}
+                >
                   {t("footer.telegramGroup")}
                 </button>
               </li>
               <li>
-                <button type="button" className="hover:text-otter-text" onClick={() => openTelegramUrl(config.telegramBotUrl)}>
+                <button
+                  type="button"
+                  className="hover:text-otter-text"
+                  onClick={() => openTelegramUrl(config.telegramBotUrl)}
+                >
                   {bot}
                 </button>
               </li>

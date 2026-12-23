@@ -191,9 +191,7 @@ export default function DepositarPage() {
         </div>
 
         {faltaConfig ? (
-          <p style={estilos.error}>
-            {t("depositPage.missingConfig")}
-          </p>
+          <p style={estilos.error}>{t("depositPage.missingConfig")}</p>
         ) : (
           <>
             <dl style={estilos.datos}>
@@ -242,9 +240,7 @@ export default function DepositarPage() {
                       : t("depositPage.depositing")
                     : t("depositPage.deposit", { amount: monto })}
                 </button>
-                <p style={estilos.nota}>
-                  {t("depositPage.twoSignatures")}
-                </p>
+                <p style={estilos.nota}>{t("depositPage.twoSignatures")}</p>
               </>
             )}
 

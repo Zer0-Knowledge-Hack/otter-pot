@@ -31,7 +31,14 @@ export function OtterLogo({ className, size = 44 }: { className?: string; size?:
       )}
       style={{ width: size, height: size }}
     >
-      <Image src="/otter-logo.png" alt="" width={size} height={size} priority className="h-[88%] w-[88%] object-contain" />
+      <Image
+        src="/otter-logo.png"
+        alt=""
+        width={size}
+        height={size}
+        priority
+        className="h-[88%] w-[88%] object-contain"
+      />
     </span>
   );
 }
@@ -76,7 +83,13 @@ const defaultHeroLabels: HeroArtLabels = {
 };
 
 /** Pantalla de la Mini App con un reto en curso: meta, pozo bloqueado, quién depositó y el voto. */
-export function HeroProductArt({ className, labels = defaultHeroLabels }: { className?: string; labels?: HeroArtLabels }) {
+export function HeroProductArt({
+  className,
+  labels = defaultHeroLabels,
+}: {
+  className?: string;
+  labels?: HeroArtLabels;
+}) {
   const avatars = [
     { x: 178, l: "A" },
     { x: 208, l: "B" },
@@ -188,7 +201,13 @@ const defaultBotChatLabels: BotChatLabels = {
 };
 
 /** Mockup del chat de Telegram con el flujo del bot, de /nuevo al pago. */
-export function BotChatArt({ className, labels = defaultBotChatLabels }: { className?: string; labels?: BotChatLabels }) {
+export function BotChatArt({
+  className,
+  labels = defaultBotChatLabels,
+}: {
+  className?: string;
+  labels?: BotChatLabels;
+}) {
   const userBubble = (y: number, text: string) => (
     <g>
       <rect x="150" y={y} width="186" height="34" rx="14" fill="#F47434" />
@@ -277,7 +296,13 @@ const defaultFriendsLabels: FriendsArtLabels = {
 };
 
 /** Escena: cada amigo deposita, el pozo queda en el contrato y sale al ganador (o vuelve a todos). */
-export function FriendsShareArt({ className, labels = defaultFriendsLabels }: { className?: string; labels?: FriendsArtLabels }) {
+export function FriendsShareArt({
+  className,
+  labels = defaultFriendsLabels,
+}: {
+  className?: string;
+  labels?: FriendsArtLabels;
+}) {
   const friends = [
     { x: 70, l: "A" },
     { x: 150, l: "B" },
@@ -327,7 +352,13 @@ export function FriendsShareArt({ className, labels = defaultFriendsLabels }: { 
 
       {/* Pago al ganador */}
       <path d="M270 208 H380" stroke="#3DBA7A" strokeWidth="2.5" />
-      <path d="M372 201 L382 208 L372 215" stroke="#3DBA7A" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" />
+      <path
+        d="M372 201 L382 208 L372 215"
+        stroke="#3DBA7A"
+        strokeWidth="2.5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
       <circle cx="430" cy="208" r="36" fill="#111D43" stroke="#3DBA7A" strokeWidth="2.5" />
       <path
         d="M418 192h24v8a12 12 0 0 1-24 0v-8zM418 196h-6a6 6 0 0 0 6 8M442 196h6a6 6 0 0 1-6 8M430 212v6M422 222h16"

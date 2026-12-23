@@ -128,7 +128,12 @@ export function ReviewsSlider() {
                 <div className="mt-3 flex gap-2.5">
                   <Quote className="mt-0.5 h-4 w-4 shrink-0 text-otter-action" aria-hidden="true" />
                   <div className="min-w-0">
-                    <p className={cn("my-0 text-sm leading-relaxed text-otter-text", isLong && !isExpanded && "line-clamp-3")}>
+                    <p
+                      className={cn(
+                        "my-0 text-sm leading-relaxed text-otter-text",
+                        isLong && !isExpanded && "line-clamp-3",
+                      )}
+                    >
                       {quote}
                     </p>
                     {isLong ? (
@@ -149,7 +154,14 @@ export function ReviewsSlider() {
                     <p className="my-0 flex items-center gap-1.5 text-xs font-semibold text-otter-action">
                       <MessageCircle className="h-3.5 w-3.5" aria-hidden="true" /> {t("feedback.responseLabel")}
                     </p>
-                    <p className={cn("mb-0 mt-1 text-[13px] leading-relaxed text-otter-muted", isLong && !isExpanded && "line-clamp-2")}>{response}</p>
+                    <p
+                      className={cn(
+                        "mb-0 mt-1 text-[13px] leading-relaxed text-otter-muted",
+                        isLong && !isExpanded && "line-clamp-2",
+                      )}
+                    >
+                      {response}
+                    </p>
                   </div>
                 </div>
               </article>

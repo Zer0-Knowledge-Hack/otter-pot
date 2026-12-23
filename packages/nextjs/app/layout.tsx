@@ -21,8 +21,7 @@ const imageUrl = `${baseUrl}/thumbnail.jpg`;
 
 const title = "OtterPot";
 const titleTemplate = "%s | OtterPot";
-const description =
-  "Convierte tus metas en retos con recompensas reales. Pozo USDC en Arbitrum + Telegram Mini App.";
+const description = "Convierte tus metas en retos con recompensas reales. Pozo USDC en Arbitrum + Telegram Mini App.";
 
 export const metadata: Metadata = {
   metadataBase: new URL(baseUrl),

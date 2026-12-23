@@ -46,16 +46,14 @@ export function LandingLiveStrip() {
 
         <div className="mt-4 grid grid-cols-3 gap-2 sm:mt-5 sm:gap-3">
           <div className="rounded-2xl border border-otter-border bg-otter-card px-3 py-3 sm:px-5 sm:py-4">
-            <p className="text-[10px] uppercase tracking-wider text-otter-muted sm:text-xs">{t("liveStrip.challenges")}</p>
-            <p className="mt-1 text-xl font-bold text-otter-action sm:text-2xl">
-              {ready ? challenges.length : "..."}
+            <p className="text-[10px] uppercase tracking-wider text-otter-muted sm:text-xs">
+              {t("liveStrip.challenges")}
             </p>
+            <p className="mt-1 text-xl font-bold text-otter-action sm:text-2xl">{ready ? challenges.length : "..."}</p>
           </div>
           <div className="rounded-2xl border border-otter-border bg-otter-card px-3 py-3 sm:px-5 sm:py-4">
             <p className="text-[10px] uppercase tracking-wider text-otter-muted sm:text-xs">{t("liveStrip.active")}</p>
-            <p className="mt-1 text-xl font-bold text-otter-action sm:text-2xl">
-              {ready ? active.length : "..."}
-            </p>
+            <p className="mt-1 text-xl font-bold text-otter-action sm:text-2xl">{ready ? active.length : "..."}</p>
           </div>
           <div className="rounded-2xl border border-otter-border bg-otter-card px-3 py-3 sm:px-5 sm:py-4">
             <p className="text-[10px] uppercase tracking-wider text-otter-muted sm:text-xs">{t("liveStrip.sync")}</p>

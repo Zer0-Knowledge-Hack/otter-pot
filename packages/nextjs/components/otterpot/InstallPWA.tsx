@@ -102,23 +102,13 @@ export function InstallPWA({ className }: { className?: string }) {
       )}
     >
       <div className="flex gap-3 rounded-2xl border border-otter-border bg-otter-card/95 p-3 shadow-xl backdrop-blur-md sm:p-4">
-        <Image
-          src="/otter-logo.png"
-          alt="OtterPot"
-          width={48}
-          height={48}
-          className="h-12 w-12 shrink-0 rounded-xl"
-        />
+        <Image src="/otter-logo.png" alt="OtterPot" width={48} height={48} className="h-12 w-12 shrink-0 rounded-xl" />
         <div className="min-w-0 flex-1">
           <div className="flex items-start justify-between gap-2">
             <div>
               <p className="text-sm font-bold">{t("installPwa.title")}</p>
               <p className="mt-0.5 text-xs text-otter-muted">
-                {iosHint
-                  ? t("installPwa.ios")
-                  : deferred
-                    ? t("installPwa.prompt")
-                    : t("installPwa.manual")}
+                {iosHint ? t("installPwa.ios") : deferred ? t("installPwa.prompt") : t("installPwa.manual")}
               </p>
             </div>
             <button

@@ -24,8 +24,11 @@ import type { ContractTransactionResponse, Log, Interface, Wallet } from "ethers
 import * as fs from "fs";
 import * as path from "path";
 import { parseArgs, resolveTarget, getSigner } from "./otter";
+import { resolveAddress } from "./resolve-address";
 import { config as dotenvConfig } from "dotenv";
 
+// Taken before loading .env: an exported variable beats the deployments file.
+const shellEnv = { ...process.env };
 const envPath = path.resolve(__dirname, "../.env");
 if (fs.existsSync(envPath)) {
   dotenvConfig({ path: envPath });
@@ -74,11 +77,15 @@ const VAULT_ABI = [
   "function strategy() view returns (address)",
   "function strategyDeployed() view returns (uint256)",
   "function setStrategy(address) returns (bool)",
+  "function dropStrategy() returns (bool)",
   "function deployToStrategy(uint256) returns (bool)",
   "function withdrawFromStrategy(uint256) returns (bool)",
   "function withdrawAllFromStrategy() returns (bool)",
   "function setPaused(bool) returns (bool)",
-  "function paused() view returns (bool)",
+  "function sharesOf(address) view returns (uint256)",
+  "event YieldRealized(uint256 added_assets, uint256 total_assets)",
+  "event YieldLossRecognized(uint256 lost_assets, uint256 total_assets)",
+  "event StrategyDropped(address indexed strategy, uint256 lost_assets, uint256 total_assets)",
 ] as const;
 
 const STRATEGY_ABI = [
@@ -89,7 +96,9 @@ const STRATEGY_ABI = [
   "function balanceOf() view returns (uint256)",
   "function totalAssets() view returns (uint256)",
   "function mint(uint256) returns (bool)",
+  "function simulateLoss(uint256) returns (bool)",
   "function vault() view returns (address)",
+  "event LossSimulated(uint256 amount)",
 ] as const;
 
 // ─── Superficies tipadas de los contratos que invocamos ──────────────────────
@@ -118,18 +127,22 @@ interface PoolLike {
 }
 
 interface VaultLike {
+  readonly interface: Interface;
+  sharesOf(account: string): Promise<bigint>;
+  deposit(assets: bigint): Promise<ContractTransactionResponse>;
+  redeemShares(shares: bigint, to: string): Promise<ContractTransactionResponse>;
   connect(signer: Wallet): VaultLike;
   totalAssets(): Promise<bigint>;
   totalShares(): Promise<bigint>;
   strategy(): Promise<string>;
   strategyDeployed(): Promise<bigint>;
   setStrategy(strategy: string): Promise<ContractTransactionResponse>;
+  dropStrategy(): Promise<ContractTransactionResponse>;
   deployToStrategy(amount: bigint): Promise<ContractTransactionResponse>;
   withdrawFromStrategy(amount: bigint): Promise<ContractTransactionResponse>;
   withdrawAllFromStrategy(): Promise<ContractTransactionResponse>;
   realizeYield(): Promise<ContractTransactionResponse>;
   setPaused(paused: boolean): Promise<ContractTransactionResponse>;
-  paused(): Promise<boolean>;
 }
 
 interface StrategyLike {
@@ -142,6 +155,7 @@ interface StrategyLike {
   balanceOf(): Promise<bigint>;
   totalAssets(): Promise<bigint>;
   mint(amount: bigint): Promise<ContractTransactionResponse>;
+  simulateLoss(amount: bigint): Promise<ContractTransactionResponse>;
   vault(): Promise<string>;
 }
 
@@ -163,23 +177,6 @@ class SeqNonceProvider extends ethers.JsonRpcProvider {
     this._seq.set(address, cur + 1);
     return Promise.resolve(cur + 1);
   }
-}
-
-function resolveAddress(flagAddr: string | undefined, envName: string, chainId: number, deployKey: string): string | undefined {
-  if (flagAddr) return flagAddr;
-  if (process.env[envName]) return process.env[envName];
-  const file = path.resolve(__dirname, `../deployments/${chainId}_latest.json`);
-  if (fs.existsSync(file)) {
-    try {
-      const data: unknown = JSON.parse(fs.readFileSync(file, "utf8"));
-      const record = data as Record<string, { address?: unknown }>;
-      const entry = record[deployKey];
-      if (entry && typeof entry.address === "string") return entry.address;
-    } catch {
-      /* deployments opcional */
-    }
-  }
-  return undefined;
 }
 
 function fmt(wei: bigint, decimals: number): string {
@@ -222,9 +219,9 @@ async function main(): Promise<void> {
   const bob = getSigner(target, "bob", provider);
   const charlie = getSigner(target, "charlie", provider);
 
-  const usdcAddr = resolveAddress(args["usdc"], "USDC_ADDRESS", target.chainId, "mock_usdc");
-  const poolAddr = resolveAddress(args["pool"], "POOL_ADDRESS", target.chainId, "challenge_pool");
-  const vaultAddr = resolveAddress(args["vault"], "VAULT_ADDRESS", target.chainId, "treasury_vault");
+  const usdcAddr = resolveAddress(args["usdc"], "USDC_ADDRESS", target.chainId, "mock_usdc", shellEnv);
+  const poolAddr = resolveAddress(args["pool"], "POOL_ADDRESS", target.chainId, "challenge_pool", shellEnv);
+  const vaultAddr = resolveAddress(args["vault"], "VAULT_ADDRESS", target.chainId, "treasury_vault", shellEnv);
 
   for (const [name, addr] of [
     ["USDC", usdcAddr],
@@ -259,6 +256,12 @@ async function main(): Promise<void> {
   console.log(`    USDC:          ${usdcAddr}`);
   console.log(`    ChallengePool: ${poolAddr}`);
   console.log(`    TreasuryVault: ${vaultAddr}\n`);
+
+  try {
+    await (await vault.setPaused(false)).wait();
+  } catch {
+    /* ignore */
+  }
 
   // ── 1) Saldos iniciales ────────────────────────────────────────────────────
   console.log("── 1) Saldos iniciales ──");
@@ -361,6 +364,9 @@ async function main(): Promise<void> {
 
   // ── 4) Aprobar + depositar ─────────────────────────────────────────────────
   console.log("\n── 4) Aprobar y depositar ──");
+  const vaultBalanceBefore = await usdcOwner.balanceOf(vaultAddr!);
+  const vaultAssetsBefore = await vault.totalAssets();
+  const vaultSharesBefore = await vault.totalShares();
   for (const [label, token, poolClient] of [
     ["alice", usdcAlice, poolAlice],
     ["bob", usdcBob, poolBob],
@@ -379,11 +385,15 @@ async function main(): Promise<void> {
   console.log("\n── 5) Verificar que el pozo fue al TreasuryVault ──");
   const totalDeposited = deposit * 3n;
   const vaultBalance = await usdcOwner.balanceOf(vaultAddr!);
-  console.log(`  balance USDC del vault = ${fmt(vaultBalance, decimals)} (esperado ${fmt(totalDeposited, decimals)})`);
+  const vaultShares = await vault.totalShares();
+  const expectedShares = vaultSharesBefore === 0n
+    ? totalDeposited
+    : (totalDeposited * vaultSharesBefore) / vaultAssetsBefore;
+  console.log(`  balance USDC del vault = ${fmt(vaultBalance, decimals)} (delta esperado ${fmt(totalDeposited, decimals)})`);
   console.log(`  vault.totalAssets()   = ${fmt(await vault.totalAssets(), decimals)}`);
-  console.log(`  vault.totalShares()   = ${fmt(await vault.totalShares(), decimals)}`);
-  assert(Number(vaultBalance) === Number(totalDeposited), "El vault no recibió la suma de los depósitos");
-  assert(Number(await vault.totalShares()) === Number(totalDeposited), "Los shares del vault no reflejan el depósito (PPS=1e18)");
+  console.log(`  vault.totalShares()   = ${fmt(vaultShares, decimals)} (delta esperado ${fmt(expectedShares, decimals)})`);
+  assert(Number(vaultBalance - vaultBalanceBefore) === Number(totalDeposited), "El vault no recibió la suma de los depósitos");
+  assert(vaultShares - vaultSharesBefore === expectedShares, "Los shares del vault no reflejan el depósito según PPS");
 
   // ── 6) Confirmar resultado (consenso → resolución) ────────────────────────
   console.log("\n── 6) Confirmar resultado ──");
@@ -436,7 +446,7 @@ async function main(): Promise<void> {
 
   // ── 8) Strategy Adapter Tests (solo en local con mock_strategy) ──────────────
   if (target.isLocal) {
-    await runStrategyTests(
+    const strategyAddr = await runStrategyTests(
       provider,
       owner,
       usdcAddr!,
@@ -446,6 +456,8 @@ async function main(): Promise<void> {
       assert,
       findEvent,
     );
+    // ── 9) Yield/loss accrual on deposit and redeem (issue #22) ──────────────
+    await runAccrualTests(owner, alice, bob, usdcAddr!, vaultAddr!, strategyAddr, decimals);
   }
 
   // ── Resumen ───────────────────────────────────────────────────────────────
@@ -468,7 +480,7 @@ async function runStrategyTests(
   fmt: (wei: bigint, decimals: number) => string,
   assert: (cond: boolean, msg: string) => asserts cond,
   _findEvent: (iface: Interface, logs: readonly Log[], name: string) => Promise<ethers.LogDescription | undefined>,
-): Promise<void> {
+): Promise<string> {
   console.log("\n============================================================");
   console.log("   Pruebas del Adaptador de Estrategia (mock_strategy)");
   console.log("============================================================\n");
@@ -480,6 +492,30 @@ async function runStrategyTests(
 
   const vault: VaultLike = new ethers.Contract(vaultAddr, VAULT_ABI, owner) as unknown as VaultLike;
   const vaultOwner = vault.connect(owner);
+  const usdcOwnerContract = new ethers.Contract(usdcAddr, USDC_ABI, owner) as unknown as UsdcLike;
+
+  // Asegurar fondos y shares para el owner para las pruebas de estrategia
+  const ownerShares = await vault.sharesOf(owner.address);
+  if (ownerShares < ethers.parseUnits("40", decimals)) {
+    const fundAmount = ethers.parseUnits("75", decimals);
+    await (await usdcOwnerContract.mint(owner.address, fundAmount)).wait();
+    await (await usdcOwnerContract.approve(vaultAddr, fundAmount)).wait();
+    await (await vaultOwner.deposit(fundAmount)).wait();
+  }
+
+  // Asegurar que la estrategia empiece limpia para las pruebas de la sección 8
+  const currentStrategyBal = await strategyOwner.balanceOf();
+  if (currentStrategyBal > 0n) {
+    try {
+      await (await vaultOwner.withdrawAllFromStrategy()).wait();
+    } catch {
+      /* ignore */
+    }
+    const remaining = await strategyOwner.balanceOf();
+    if (remaining > 0n) {
+      await (await strategyOwner.simulateLoss(remaining)).wait();
+    }
+  }
 
   // ── 8.1) Verificar estado inicial ──
   console.log("── 8.1) Estado inicial de la estrategia ──");
@@ -491,8 +527,9 @@ async function runStrategyTests(
 
   // ── 8.2) Desplegar capital en la estrategia ──
   console.log("\n── 8.2) Desplegar capital en la estrategia (deployToStrategy) ──");
-  const deployAmount = ethers.parseUnits("50", decimals);
   const idleBefore = await getIdleUSDC(owner, usdcAddr, vaultAddr, decimals);
+  const reserveIdle = ethers.parseUnits("5", decimals);
+  const deployAmount = idleBefore > reserveIdle ? idleBefore - reserveIdle : ethers.parseUnits("50", decimals);
   console.log(`  USDC inactivo en vault: ${fmt(idleBefore, decimals)}`);
   console.log(`  Desplegando ${fmt(deployAmount, decimals)}…`);
   await (await vaultOwner.deployToStrategy(deployAmount)).wait();
@@ -511,6 +548,8 @@ async function runStrategyTests(
   console.log("\n── 8.3) Generar y realizar rendimiento ──");
   const yieldAmount = ethers.parseUnits("5", decimals);
   console.log(`  Minteando ${fmt(yieldAmount, decimals)} USDC extra en la estrategia (simula yield)…`);
+  await (await usdcOwnerContract.mint(owner.address, yieldAmount)).wait();
+  await (await usdcOwnerContract.approve(strategyAddr, yieldAmount)).wait();
   await (await strategyOwner.mint(yieldAmount)).wait();
   const strategyBalAfterMint = await strategyOwner.balanceOf();
   console.log(`  strategy.balanceOf() tras mint: ${fmt(strategyBalAfterMint, decimals)}`);
@@ -528,20 +567,23 @@ async function runStrategyTests(
 
   // ── 8.4) Redención con shortfall (saldo inactivo insuficiente) ──
   console.log("\n── 8.4) Redención con shortfall (redeemShares cuando idle < assets) ──");
-  // El vault tiene 75 USDC inactivos (100 depositados - 25 deployados inicialmente - 50 deployados en paso 8.2)
-  // Pero tras el yield, totalAssets = 105, y strategyDeployed = 55
-  // Si alice quiere canjear shares por 30 USDC, pero idle = 25, hay shortfall de 5
-  const aliceVault = vault.connect(owner); // usar owner para simplicidad, el test original usa alice
-  const sharesToRedeem = ethers.parseUnits("30", decimals); // ~30 USDC a PPS=1e18
+  // El vault tiene 25 USDC inactivos (75 depositados - 50 deployados en paso 8.2)
+  // Pero tras el yield, totalAssets = 80, y strategyDeployed = 55
+  // Al canjear 30 shares (equivalentes a 32 USDC), pero idle = 25, hay shortfall de 7 USDC cubierto por la estrategia
+  const aliceVault = vault.connect(owner);
+  const sharesToRedeem = ethers.parseUnits("30", decimals);
   const idleBeforeRedeem = await getIdleUSDC(owner, usdcAddr, vaultAddr, decimals);
   console.log(`  USDC inactivo antes de redeem: ${fmt(idleBeforeRedeem, decimals)}`);
   console.log(`  Canjeando shares equivalentes a ~${fmt(sharesToRedeem, decimals)}…`);
-  const assetsReceived = await (await aliceVault.redeemShares(sharesToRedeem, owner.address)).wait();
+  const balBeforeRedeem = await usdcOwnerContract.balanceOf(owner.address);
+  await (await aliceVault.redeemShares(sharesToRedeem, owner.address)).wait();
+  const balAfterRedeem = await usdcOwnerContract.balanceOf(owner.address);
+  const assetsReceived = balAfterRedeem - balBeforeRedeem;
   const idleAfterRedeem = await getIdleUSDC(owner, usdcAddr, vaultAddr, decimals);
   const strategyBalAfterRedeem = await strategyOwner.balanceOf();
   console.log(`  USDC inactivo tras redeem: ${fmt(idleAfterRedeem, decimals)}`);
   console.log(`  strategy.balanceOf() tras redeem: ${fmt(strategyBalAfterRedeem, decimals)}`);
-  console.log(`  Assets recibidos: ${fmt(assetsReceived as unknown as bigint, decimals)}`);
+  console.log(`  Assets recibidos: ${fmt(assetsReceived, decimals)}`);
   // El shortfall debería haberse cubierto desde la estrategia
   assert(idleAfterRedeem === 0n, "El saldo inactivo debería ser 0 tras cubrir el shortfall");
   assert(strategyBalAfterRedeem < strategyDeployedAfterYield, "La estrategia debería haber disminuido");
@@ -552,9 +594,14 @@ async function runStrategyTests(
   // Pausar el vault
   console.log("  Pausando vault…");
   await (await vaultOwner.setPaused(true)).wait();
-  const paused = await vaultOwner.paused();
-  assert(paused === true, "El vault debería estar pausado");
-  console.log("  ✔ Vault pausado");
+  let depositReverted = false;
+  try {
+    await (vaultOwner as unknown as ethers.BaseContract).getFunction("deposit").staticCall(1n);
+  } catch {
+    depositReverted = true;
+  }
+  assert(depositReverted, "El depósito debería fallar cuando el vault está pausado");
+  console.log("  ✔ Vault pausado (depósito rechazado)");
 
   // Retirar todo de la estrategia actual
   console.log("  Retirando todo de la estrategia actual (withdrawAllFromStrategy)…");
@@ -586,11 +633,261 @@ async function runStrategyTests(
   // Despausar
   console.log("  Despausando vault…");
   await (await vaultOwner.setPaused(false)).wait();
-  const unpaused = await vaultOwner.paused();
-  assert(unpaused === false, "El vault debería estar despausado");
   console.log("  ✔ Vault despausado");
 
   console.log("\n✅ Todas las pruebas de estrategia completadas con éxito");
+  return strategyAddr;
+}
+
+// ─── Accrual helpers (floor-math mirror of treasury_vault/src/logic.rs) ───────
+// The shared vault is not empty, so expected values are computed from the
+// on-chain pre-state instead of hard-coded numbers.
+function mirrorShares(assets: bigint, totalAssets: bigint, totalShares: bigint): bigint {
+  return totalShares === 0n ? assets : (assets * totalShares) / totalAssets;
+}
+
+function mirrorAssets(shares: bigint, totalAssets: bigint, totalShares: bigint): bigint {
+  return totalShares === 0n ? 0n : (shares * totalAssets) / totalShares;
+}
+
+/** Deposits `amount` as `signer`, returning the shares minted and the receipt logs. */
+async function vaultDeposit(
+  vault: VaultLike,
+  usdc: UsdcLike,
+  signer: Wallet,
+  vaultAddr: string,
+  amount: bigint,
+): Promise<{ minted: bigint; logs: readonly Log[] }> {
+  const v = vault.connect(signer);
+  const before = await v.sharesOf(signer.address);
+  await (await usdc.connect(signer).approve(vaultAddr, amount)).wait();
+  const receipt = await (await v.deposit(amount)).wait();
+  assert(receipt !== null, "deposit returned no receipt");
+  return { minted: (await v.sharesOf(signer.address)) - before, logs: receipt.logs };
+}
+
+/** Redeems `shares` as `signer` to itself, returning the USDC received and the logs. */
+async function vaultRedeem(
+  vault: VaultLike,
+  usdc: UsdcLike,
+  signer: Wallet,
+  shares: bigint,
+): Promise<{ received: bigint; logs: readonly Log[] }> {
+  const before = await usdc.balanceOf(signer.address);
+  const receipt = await (await vault.connect(signer).redeemShares(shares, signer.address)).wait();
+  assert(receipt !== null, "redeemShares returned no receipt");
+  return { received: (await usdc.balanceOf(signer.address)) - before, logs: receipt.logs };
+}
+
+/** Simulates `method` as `signer` and requires it to revert. */
+async function assertReverts(
+  vault: VaultLike,
+  signer: Wallet,
+  method: string,
+  args: readonly unknown[],
+  label: string,
+): Promise<void> {
+  const contract = vault.connect(signer) as unknown as ethers.BaseContract;
+  let reverted = false;
+  try {
+    await contract.getFunction(method).staticCall(...args);
+  } catch {
+    reverted = true;
+  }
+  assert(reverted, `${label} must revert`);
+}
+
+async function runAccrualTests(
+  owner: Wallet,
+  alice: Wallet,
+  bob: Wallet,
+  usdcAddr: string,
+  vaultAddr: string,
+  strategyAddr: string,
+  decimals: number,
+): Promise<void> {
+  console.log("\n============================================================");
+  console.log("   Yield/loss accrual on deposit and redeem (issue #22)");
+  console.log("============================================================\n");
+
+  const usdc = new ethers.Contract(usdcAddr, USDC_ABI, owner) as unknown as UsdcLike;
+  const vault = new ethers.Contract(vaultAddr, VAULT_ABI, owner) as unknown as VaultLike;
+  const strategy = new ethers.Contract(strategyAddr, STRATEGY_ABI, owner) as unknown as StrategyLike;
+  const amount = ethers.parseUnits("10", decimals);
+  const bump = ethers.parseUnits("1", decimals);
+
+  // ── 9.1) Fair split: unrealised yield is accrued before pricing the deposit ──
+  console.log("── 9.1) Fair split of unrealised yield ──");
+  await (await usdc.mint(owner.address, bump)).wait();
+  await (await usdc.approve(strategyAddr, bump)).wait();
+  await (await strategy.mint(bump)).wait();
+  let ta = await vault.totalAssets();
+  let ts = await vault.totalShares();
+  const accrued = ta + ((await strategy.balanceOf()) - (await vault.strategyDeployed()));
+  const expectedMint = mirrorShares(amount, accrued, ts);
+  const dep = await vaultDeposit(vault, usdc, alice, vaultAddr, amount);
+  assert(dep.minted === expectedMint, `9.1 minted ${dep.minted}, expected ${expectedMint}`);
+  assert((await vault.totalAssets()) === accrued + amount, "9.1 totalAssets must include accrued yield + deposit");
+  assert((await vault.totalShares()) === ts + expectedMint, "9.1 totalShares must only grow by the minted shares");
+  assert(
+    (await findEvent(vault.interface, dep.logs, "YieldRealized")) !== undefined,
+    "9.1 YieldRealized must be emitted by deposit",
+  );
+  const price = (assets: bigint, shares: bigint) => (assets * 10n ** 18n) / shares;
+  assert(
+    price(await vault.totalAssets(), await vault.totalShares()) >= price(accrued, ts),
+    "9.1 the price per share must not drop on a deposit",
+  );
+  const earlierValue = mirrorAssets(ts, accrued, ts);
+  assert(
+    mirrorAssets(ts, await vault.totalAssets(), await vault.totalShares()) >= earlierValue,
+    "9.1 earlier depositors must keep the accrued yield",
+  );
+  const out = await vaultRedeem(vault, usdc, alice, dep.minted);
+  const expectedOut = mirrorAssets(dep.minted, accrued + amount, ts + expectedMint);
+  assert(out.received === expectedOut, `9.1 redeemed ${out.received}, expected ${expectedOut}`);
+  console.log(`  ✔ minted ${dep.minted}, redeemed ${fmt(out.received, decimals)}`);
+
+  // ── 9.2) Loss is recognised before redeeming ──
+  console.log("\n── 9.2) Strategy loss recognised, redeem does not revert ──");
+  const bobDep = await vaultDeposit(vault, usdc, bob, vaultAddr, amount);
+  ta = await vault.totalAssets();
+  ts = await vault.totalShares();
+  await (await strategy.simulateLoss(bump)).wait();
+  const lossOut = await vaultRedeem(vault, usdc, bob, bobDep.minted);
+  const lossExpected = mirrorAssets(bobDep.minted, ta - bump, ts);
+  assert(lossOut.received === lossExpected, `9.2 redeemed ${lossOut.received}, expected ${lossExpected}`);
+  assert(
+    (await findEvent(vault.interface, lossOut.logs, "YieldLossRecognized")) !== undefined,
+    "9.2 YieldLossRecognized must be emitted by redeem",
+  );
+  console.log(`  ✔ loss ${fmt(bump, decimals)} recognised, redeemed ${fmt(lossOut.received, decimals)}`);
+
+  // ── 9.3) No strategy: accrual is a no-op ──
+  console.log("\n── 9.3) No strategy configured ──");
+  await (await vault.withdrawAllFromStrategy()).wait();
+  await (await vault.setStrategy(ethers.ZeroAddress)).wait();
+  ta = await vault.totalAssets();
+  ts = await vault.totalShares();
+  const noStratDep = await vaultDeposit(vault, usdc, alice, vaultAddr, amount);
+  assert(noStratDep.minted === mirrorShares(amount, ta, ts), "9.3 shares must use the stored price");
+  assert((await vault.totalAssets()) === ta + amount, "9.3 totalAssets moves only by the deposit");
+  await vaultRedeem(vault, usdc, alice, noStratDep.minted);
+  console.log("  ✔ deposit and redeem behave as before the change");
+
+  // Deploy funds first: a failed read misread as zero would then record a loss.
+  await (await vault.setStrategy(strategyAddr)).wait();
+  await (await vault.deployToStrategy(await usdc.balanceOf(vaultAddr))).wait();
+
+  // ── 9.4) Funds block a strategy change; failed balance read skips accrual ──
+  console.log("\n── 9.4) Strategy change with funds, failed balance read ──");
+  await assertReverts(vault, owner, "setStrategy", [bob.address], "9.4 setStrategy with funds deployed");
+  await assertReverts(vault, owner, "setStrategy", [ethers.ZeroAddress], "9.4 unset with funds deployed");
+  await (await vault.withdrawAllFromStrategy()).wait();
+  await (await vault.setStrategy(bob.address)).wait(); // an EOA returns empty data for balanceOf()
+  ta = await vault.totalAssets();
+  ts = await vault.totalShares();
+  const failedDep = await vaultDeposit(vault, usdc, alice, vaultAddr, amount);
+  assert(failedDep.minted === mirrorShares(amount, ta, ts), "9.4 shares must use the previous price");
+  assert((await vault.totalAssets()) === ta + amount, "9.4 totalAssets moves only by the deposit");
+  assert(
+    (await findEvent(vault.interface, failedDep.logs, "YieldLossRecognized")) === undefined,
+    "9.4 no loss event on a failed read",
+  );
+  await assertReverts(vault, owner, "withdrawFromStrategy", [1n], "9.4 withdraw on an unreadable strategy");
+  await vaultRedeem(vault, usdc, alice, failedDep.minted);
+  console.log("  ✔ failed read did not revert and did not change the price");
+
+  // ── 9.5) Reverting balance read: never treated as zero ──
+  console.log("\n── 9.5) Reverting balance read ──");
+  await (await vault.setStrategy(usdcAddr)).wait(); // the token has no balanceOf(): the call reverts
+  ta = await vault.totalAssets();
+  await (await vault.realizeYield()).wait();
+  assert((await vault.totalAssets()) === ta, "9.5 realizeYield must not record a loss on a failed read");
+  await assertReverts(vault, owner, "withdrawAllFromStrategy", [], "9.5 withdrawAll on an unreadable strategy");
+
+  // ── 9.6) realizeYield: no strategy and admin only ──
+  console.log("\n── 9.6) realizeYield without strategy / by non-admin ──");
+  await (await vault.setStrategy(ethers.ZeroAddress)).wait();
+  await (await vault.realizeYield()).wait();
+  assert((await vault.totalAssets()) === ta, "9.6 realizeYield without strategy must be a no-op");
+  await assertReverts(vault, alice, "realizeYield", [], "9.6 realizeYield by non-admin");
+
+  // ── 9.7) Restore the strategy ──
+  console.log("\n── 9.7) Restore strategy ──");
+  await (await vault.setStrategy(strategyAddr)).wait();
+  assert((await vault.strategy()).toLowerCase() === strategyAddr.toLowerCase(), "9.7 strategy not restored");
+
+  // ── 9.8) Withdrawals accrue first ──
+  console.log("\n── 9.8) Gain and loss are accrued by strategy withdrawals ──");
+  const idleNow = await usdc.balanceOf(vaultAddr);
+  if (idleNow > 0n) await (await vault.deployToStrategy(idleNow)).wait();
+  await (await usdc.mint(owner.address, bump)).wait();
+  await (await usdc.approve(strategyAddr, bump)).wait();
+  await (await strategy.mint(bump)).wait();
+  ta = await vault.totalAssets();
+  await (await vault.withdrawAllFromStrategy()).wait();
+  assert((await vault.totalAssets()) === ta + bump, "9.8 withdrawAll must accrue the gain");
+  assert((await vault.strategyDeployed()) === 0n, "9.8 nothing stays deployed after withdrawAll");
+
+  // Partial withdrawals accrue the gain or loss before moving funds.
+  await (await vault.deployToStrategy(await usdc.balanceOf(vaultAddr))).wait();
+  for (const [label, change] of [
+    ["gain", bump],
+    ["loss", -bump],
+  ] as const) {
+    if (change > 0n) {
+      await (await usdc.mint(owner.address, bump)).wait();
+      await (await usdc.approve(strategyAddr, bump)).wait();
+      await (await strategy.mint(bump)).wait();
+    } else {
+      await (await strategy.simulateLoss(bump)).wait();
+    }
+    ta = await vault.totalAssets();
+    const deployed = await vault.strategyDeployed();
+    await (await vault.withdrawFromStrategy(bump)).wait();
+    assert((await vault.totalAssets()) === ta + change, `9.8 partial withdraw must accrue the ${label}`);
+    assert((await vault.strategyDeployed()) === deployed + change - bump, `9.8 deployed after ${label}`);
+  }
+  await (await strategy.simulateLoss(bump)).wait();
+  ta = await vault.totalAssets();
+  await (await vault.withdrawAllFromStrategy()).wait();
+  assert((await vault.totalAssets()) === ta - bump, "9.8 withdrawAll must accrue the loss");
+  assert((await vault.strategyDeployed()) === 0n, "9.8 nothing stays deployed after a loss");
+
+  // ── 9.9) realizeYield recognises a loss ──
+  console.log("\n── 9.9) realizeYield recognises a loss ──");
+  await (await vault.deployToStrategy(await usdc.balanceOf(vaultAddr))).wait();
+  ta = await vault.totalAssets();
+  await (await strategy.simulateLoss(bump)).wait();
+  await (await vault.realizeYield()).wait();
+  assert((await vault.totalAssets()) === ta - bump, "9.9 realizeYield must recognise the loss");
+
+  // Emergency drop writes off the deployed amount; reattaching recovers it.
+  await assertReverts(vault, alice, "dropStrategy", [], "9.9 dropStrategy by non-admin");
+  ta = await vault.totalAssets();
+  const stuck = await vault.strategyDeployed();
+  const drop = await (await vault.dropStrategy()).wait();
+  assert(drop !== null, "dropStrategy returned no receipt");
+  assert((await findEvent(vault.interface, drop.logs, "StrategyDropped")) !== undefined, "9.9 StrategyDropped");
+  assert((await vault.totalAssets()) === ta - stuck, "9.9 the drop must record the loss");
+  assert((await vault.strategyDeployed()) === 0n, "9.9 nothing stays deployed after a drop");
+  assert((await vault.strategy()) === ethers.ZeroAddress, "9.9 strategy must be unset");
+  await (await vault.setStrategy(strategyAddr)).wait();
+  await (await vault.realizeYield()).wait();
+  assert((await vault.totalAssets()) === ta, "9.9 reattaching must credit the recovered balance");
+
+  // ── 9.10) Everyone redeems after a loss: the last one drains the vault ──
+  console.log("\n── 9.10) Last redeemer after a loss ──");
+  await (await strategy.simulateLoss(bump)).wait();
+  for (const signer of [bob, alice, owner]) {
+    const held = await vault.sharesOf(signer.address);
+    if (held > 0n) await vaultRedeem(vault, usdc, signer, held);
+  }
+  assert((await vault.totalShares()) === 0n, "9.10 another account still holds shares");
+  assert((await vault.totalAssets()) === 0n, "9.10 vault must be drained");
+  assert((await vault.strategyDeployed()) === 0n, "9.10 nothing stays deployed");
+  console.log("\n✅ Accrual tests completed successfully");
 }
 
 async function resolveStrategyAddress(
@@ -650,7 +947,7 @@ async function getIdleUSDC(
   const usdc = new ethers.Contract(usdcAddr, [
     "function balanceOf(address) view returns (uint256)",
   ], owner);
-  return await usdc.balanceOf(vaultAddr);
+  return await (usdc as any).balanceOf(vaultAddr);
 }
 
 main()
