@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { InMemoryConsensusGateway } from "../src/consensus/gateway";
-import { handleConfirmar, handleDepositar, handleHistorial, handleReembolso, handleReintentar } from "../src/telegram/retos";
+import { crearArmado, guardar, leer } from "../src/telegram/assembly";
+import { handleAbrir, handleConfirmar, handleDepositar, handleHistorial, handleReembolso, handleReintentar } from "../src/telegram/retos";
 import type { RetoRegistrado, RetosDeps } from "../src/telegram/retos";
 import { InMemoryStore, keys, writeJson } from "../src/telegram/store";
 import { saveConfig, DEFAULT_CONFIG } from "../src/telegram/config";
@@ -372,6 +373,91 @@ describe("/confirmar — ciclo de vida de la tx", () => {
     expect(chain.escrituras).toHaveLength(0);
     expect(transport.ultimo).toContain("ya estaba resuelto");
     expect((await status()).phase).toBe("confirmed");
+  });
+});
+
+describe("tx difundida sin confirmar: lo que ve el usuario", () => {
+  let transport: TransporteFalso;
+  let store: InMemoryStore;
+  let chain: CadenaFalsa;
+  let deps: RetosDeps;
+
+  const sinRecibo = (operacion: "confirmResult" | "refund"): EnvioFallidoError =>
+    new EnvioFallidoError(operacion, new Error("Timed out while waiting for transaction"), HASH_TX);
+
+  beforeEach(async () => {
+    transport = new TransporteFalso();
+    store = new InMemoryStore();
+    chain = new CadenaFalsa();
+    deps = { transport, store, chain, consensus: new InMemoryConsensusGateway() };
+    await writeJson(store, keys.challenge(CHAT, "0"), RETO);
+  });
+
+  const votar = async (): Promise<void> => {
+    await handleConfirmar(deps, CHAT, ANA.userId, ["0", "@carla"], false);
+    await handleConfirmar(deps, CHAT, BETO.userId, ["0", "@carla"], false);
+  };
+
+  it("/confirmar: dice que se envió y no está confirmada, con el hash", async () => {
+    chain.errorAlConfirmar = sinRecibo("confirmResult");
+    await votar();
+
+    expect(transport.ultimo).toMatch(/se envió/);
+    expect(transport.ultimo).toMatch(/no está confirmada/);
+    expect(transport.ultimo).toContain(HASH_TX);
+    expect(transport.ultimo).toContain("/reintentar 0");
+    expect(transport.todo).not.toContain("No pude");
+  });
+
+  it("/reintentar antes de que venza el lease no envía otra tx y lo explica", async () => {
+    chain.errorAlConfirmar = sinRecibo("confirmResult");
+    await votar();
+
+    await handleReintentar(deps, CHAT, ANA.userId, "0");
+
+    expect(chain.escrituras).toHaveLength(1);
+    expect(transport.ultimo).toMatch(/se envió/);
+    expect(transport.ultimo).toContain("en curso");
+  });
+
+  it("/reembolso sin recibo no afirma que no se pudo reembolsar", async () => {
+    chain.reembolsar = async (): Promise<Hex> => {
+      throw sinRecibo("refund");
+    };
+
+    await handleReembolso(deps, CHAT, "0");
+
+    expect(transport.ultimo).toMatch(/se envió.*no está confirmada/s);
+    expect(transport.ultimo).not.toContain("No pude");
+  });
+
+  it("/abrir sin recibo avisa que la tx salió y no invita a repetir a ciegas", async () => {
+    await guardar(store, {
+      ...crearArmado({ id: "a3f", chatId: CHAT, creatorId: ANA.userId, deposito: 25, plazo: 1 }),
+      participantes: [ANA, BETO],
+    });
+    chain.crearReto = async () => {
+      throw new EnvioFallidoError("createChallenge", new Error("Timed out"), HASH_TX);
+    };
+
+    await handleAbrir(deps, CHAT, ANA.userId, "a3f");
+
+    expect(transport.ultimo).toMatch(/se envió.*no está confirmada/s);
+    expect(transport.ultimo).toContain("revisá esa tx");
+    expect(transport.ultimo).not.toContain("No pude");
+    expect(await leer(store, CHAT, "a3f")).not.toBeNull();
+  });
+
+  it("sin cadena configurada el reto no queda trabado: al configurarla se resuelve", async () => {
+    deps = { ...deps, chain: undefined };
+    await votar();
+    expect(transport.ultimo).toContain("no tengo la cadena configurada");
+
+    deps = { ...deps, chain };
+    await handleConfirmar(deps, CHAT, CARLA.userId, ["0", "@carla"], false);
+
+    expect(chain.escrituras).toHaveLength(1);
+    expect(transport.ultimo).toContain("resuelto");
   });
 });
 

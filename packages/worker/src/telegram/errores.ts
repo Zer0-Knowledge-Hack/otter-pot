@@ -50,13 +50,17 @@ export class RetoNoResueltoError extends Error {
   }
 }
 
-/** Falló el envío, la espera del recibo (RPC, timeout) o la relectura posterior. */
+/**
+ * Falló el envío, la espera del recibo (RPC, timeout) o la relectura posterior.
+ * Con `txHash`, la tx ya se había difundido: puede minarse igual.
+ */
 export class EnvioFallidoError extends Error {
   readonly cause: unknown;
 
   constructor(
     readonly operacion: OperacionDeEscritura,
     cause: unknown,
+    readonly txHash?: Hex,
   ) {
     super(`Falló el envío de ${operacion}: ${textoDeCausa(cause)}`);
     this.name = "EnvioFallidoError";
@@ -303,6 +307,12 @@ export function describirErrorDeContrato(error: unknown): string {
     return (
       `La transacción se minó, pero el contrato no marca el reto como resuelto ` +
       `(estado observado: ${error.estadoObservado}). Tx ${error.txHash}.`
+    );
+  }
+  if (error instanceof EnvioFallidoError && error.txHash !== undefined) {
+    return (
+      `La transacción de ${NOMBRE_DE_OPERACION[error.operacion]} se envió pero no está confirmada ` +
+      `(tx ${error.txHash}): ${textoDeCausa(error.cause)}`
     );
   }
   const nombre = nombreDeErrorDeContrato(error);

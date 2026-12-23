@@ -42,7 +42,7 @@ class CadenaFalsa implements ChainClient {
     if (this.errorAlEnviar) throw this.errorAlEnviar;
     this.escrituras.push({ fn: "confirmResult", args: [challengeId, ganador] });
     await opciones?.alEnviar?.(TX);
-    if (this.recibo instanceof Error) throw new EnvioFallidoError("confirmResult", this.recibo);
+    if (this.recibo instanceof Error) throw new EnvioFallidoError("confirmResult", this.recibo, TX);
     if (this.recibo === "reverted") throw new TransaccionRevertidaError("confirmResult", TX);
     return TX;
   }
@@ -175,13 +175,51 @@ describe("resolverEnCadena", () => {
     expect(await historialDe(CARLA.userId)).toBeNull();
   });
 
-  it("timeout del recibo: queda failed(receipt_timeout), la tx enviada no se pierde de vista", async () => {
-    chain.recibo = new Error("Timed out while waiting for transaction");
+  const timeout = (): Error => new Error("Timed out while waiting for transaction");
+
+  it("timeout del recibo: la tx queda sin confirmar, con el hash y el candado tomado", async () => {
+    chain.recibo = timeout();
     const resultado = await resolverEnCadena(deps, RETO);
 
-    expect(resultado).toMatchObject({ kind: "failed", reason: "receipt_timeout" });
+    expect(resultado).toEqual({ kind: "unconfirmed", txHash: TX });
+    expect(await consensus.getStatus("0")).toMatchObject({ phase: "submitted", txHash: TX });
+    expect(await resolverEnCadena(deps, RETO)).toEqual({ kind: "in_progress", phase: "submitted" });
     expect(chain.escrituras).toHaveLength(1);
-    expect((await consensus.getStatus("0")).phase).toBe("failed");
+    expect(await historialDe(CARLA.userId)).toBeNull();
+  });
+
+  it("vencido el lease, si la tx sin confirmar ya se minó se confirma sin reenviar y conserva el hash", async () => {
+    chain.recibo = timeout();
+    await resolverEnCadena(deps, RETO);
+    ahora = T0 + LEASE_MS;
+    chain.estado = 2;
+
+    expect(await resolverEnCadena(deps, RETO)).toMatchObject({ kind: "confirmed", alreadySettled: true });
+    expect(chain.escrituras).toHaveLength(1);
+    expect(await consensus.getStatus("0")).toMatchObject({ phase: "confirmed", txHash: TX });
+  });
+
+  it("vencido el lease, si el reto sigue sin resolverse se reenvía (nunca queda trabado)", async () => {
+    chain.recibo = timeout();
+    await resolverEnCadena(deps, RETO);
+    ahora = T0 + LEASE_MS;
+    chain.recibo = "success";
+
+    expect(await resolverEnCadena(deps, RETO)).toMatchObject({ kind: "confirmed", alreadySettled: false });
+    expect(chain.escrituras).toHaveLength(2);
+  });
+
+  it("si markSubmitted falla y luego vence el recibo, se reintenta guardar el hash y no se libera", async () => {
+    const marcar = consensus.markSubmitted.bind(consensus);
+    let fallas = 1;
+    consensus.markSubmitted = async (...args) => {
+      if (fallas-- > 0) throw new Error("almacenamiento caido");
+      return marcar(...args);
+    };
+    chain.recibo = timeout();
+
+    expect(await resolverEnCadena(deps, RETO)).toEqual({ kind: "unconfirmed", txHash: TX });
+    expect(await consensus.getStatus("0")).toMatchObject({ phase: "submitted", txHash: TX });
   });
 
   it("falla al leer el estado on-chain: aborta ANTES de enviar y deja failed", async () => {

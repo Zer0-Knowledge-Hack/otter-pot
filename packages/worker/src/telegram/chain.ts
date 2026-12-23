@@ -362,13 +362,23 @@ export function crearChainClient(config: ChainConfig, opciones: OpcionesDeClient
     alEnviar?: OpcionesDeEscritura["alEnviar"],
   ): Promise<{ hash: Hex; recibo: ReciboDeTx }> {
     let hash: Hex;
-    let recibo: ReciboDeTx;
     try {
       hash = await puerto.enviar(peticion);
-      if (alEnviar) await alEnviar(hash);
-      recibo = await puerto.esperarRecibo(hash, TIMEOUT_RECIBO_MS);
     } catch (error) {
       throw new EnvioFallidoError(operacion, error);
+    }
+    // La tx ya está difundida: un fallo al avisarlo no puede cortar la espera del recibo,
+    // porque liberaría la cola (y el nonce) antes de que se mine.
+    try {
+      await alEnviar?.(hash);
+    } catch (error) {
+      console.error(`cadena: no pude registrar el envío de ${operacion} (${hash})`, error);
+    }
+    let recibo: ReciboDeTx;
+    try {
+      recibo = await puerto.esperarRecibo(hash, TIMEOUT_RECIBO_MS);
+    } catch (error) {
+      throw new EnvioFallidoError(operacion, error, hash);
     }
     if (recibo.status !== "success") throw new TransaccionRevertidaError(operacion, hash);
     return { hash, recibo };
@@ -394,7 +404,7 @@ export function crearChainClient(config: ChainConfig, opciones: OpcionesDeClient
         try {
           estado = await puerto.leerEstado(challengeId);
         } catch (error) {
-          throw new EnvioFallidoError("confirmResult", error);
+          throw new EnvioFallidoError("confirmResult", error, hash);
         }
         if (estado !== ESTADO_RESUELTO) throw new RetoNoResueltoError(challengeId, estado, hash);
         return hash;
@@ -412,7 +422,7 @@ export function crearChainClient(config: ChainConfig, opciones: OpcionesDeClient
         try {
           challengeId = await puerto.idDeRetoCreado(hash, recibo.blockHash);
         } catch (error) {
-          throw new EnvioFallidoError("createChallenge", error);
+          throw new EnvioFallidoError("createChallenge", error, hash);
         }
         if (challengeId === undefined) {
           throw new Error("cadena: el reto se creó pero no pude leer su id del evento ChallengeCreated");

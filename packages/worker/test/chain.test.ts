@@ -315,6 +315,42 @@ describe("confirmarResultado: recibo verificado", () => {
   });
 });
 
+describe("tx ya difundida: el error conserva el hash", () => {
+  const fallaDe = (promesa: Promise<unknown>): Promise<unknown> => promesa.catch((e: unknown) => e);
+
+  it("la espera del recibo vence: EnvioFallidoError con el txHash", async () => {
+    const puerto = new PuertoFalso();
+    puerto.errorAlEsperar = new Error("timeout");
+    expect(await fallaDe(clienteCon(puerto).confirmarResultado(7n, GANADOR))).toMatchObject({ txHash: HASH_A });
+  });
+
+  it("falla la relectura del estado: EnvioFallidoError con el txHash", async () => {
+    const puerto = new PuertoFalso();
+    puerto.leerEstado = async () => {
+      throw new Error("rpc caido");
+    };
+    expect(await fallaDe(clienteCon(puerto).confirmarResultado(7n, GANADOR))).toMatchObject({ txHash: HASH_A });
+  });
+
+  it("falla antes de difundir: sin txHash", async () => {
+    const puerto = new PuertoFalso();
+    puerto.errorAlEnviar = new Error("rpc caido");
+    const error = await fallaDe(clienteCon(puerto).confirmarResultado(7n, GANADOR));
+    expect((error as EnvioFallidoError).txHash).toBeUndefined();
+  });
+
+  it("si alEnviar falla, igual espera el recibo antes de liberar la cola", async () => {
+    const puerto = new PuertoFalso();
+    const hash = await clienteCon(puerto).confirmarResultado(7n, GANADOR, {
+      alEnviar: async () => {
+        throw new Error("almacenamiento caido");
+      },
+    });
+    expect(hash).toBe(HASH_A);
+    expect(puerto.eventos).toEqual(["enviar confirmResult nonce=0", "recibo 0xaaaa", "leerEstado"]);
+  });
+});
+
 describe("crearReto y reembolsar: recibo verificado", () => {
   it("crearReto devuelve el id del evento cuando el recibo es success", async () => {
     const puerto = new PuertoFalso();
