@@ -8,9 +8,12 @@ on:
     branches:
       - master
 
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # Rust contracts (packages/stylus/contracts/<contract>), each an independent crate.
@@ -31,12 +34,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      # Without arguments, rustup installs the channel, components and targets
+      # declared in rust-toolchain.toml.
       - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: 1.91.0
-          components: rustfmt, clippy, rust-src
-          targets: wasm32-unknown-unknown
+        run: rustup toolchain install
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
@@ -56,6 +57,11 @@ jobs:
         working-directory: packages/stylus/contracts/${{ matrix.contract }}
         run: cargo test --locked
 
+      # Compiles the wasm32-only code paths; it does not enforce the Stylus size limit.
+      - name: Check WASM target
+        working-directory: packages/stylus/contracts/${{ matrix.contract }}
+        run: cargo check --target wasm32-unknown-unknown --locked
+
   # TypeScript worker (bot/orchestrator), sweeper (cron) and Mini App.
   typescript:
     name: typescript
@@ -67,7 +73,7 @@ jobs:
       - name: Setup node env
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
 
       - name: Enable corepack
         run: corepack enable
@@ -86,10 +92,16 @@ jobs:
         run: yarn stylus:lint --max-warnings=0
 
       - name: Lint worker
-        run: yarn worker:lint
+        run: yarn worker:lint --max-warnings=0
+
+      - name: Type-check worker
+        run: yarn worker:check-types
 
       - name: Test worker
         run: yarn worker:test
+
+      - name: Lint sweeper
+        run: yarn sweeper:lint --max-warnings=0
 
       - name: Type-check sweeper
         run: yarn sweeper:typecheck
