@@ -57,31 +57,16 @@ pub fn strategy_withdraw(
     Ok(read_u256(&out))
 }
 
-/// Valor actual bajo gestión de la estrategia, en USDC (aUSDC).
-#[allow(deprecated)]
-pub fn strategy_balance_of(contract: &TreasuryVault, strategy: Address) -> U256 {
-    if strategy == Address::ZERO {
-        return U256::ZERO;
-    }
-    let data = IStrategy::balanceOfCall {}.abi_encode();
-    match call::static_call(contract, strategy, &data) {
-        Ok(out) => read_u256(&out),
-        Err(_) => U256::ZERO,
-    }
-}
-
-/// Failure-aware balance read used by yield accrual: distinguishes "no strategy"
-/// from a failed or short read so the caller can skip instead of assuming zero.
+/// Failure-aware read of the value under management: distinguishes "no strategy"
+/// from a failed or short read so callers never assume zero.
 #[allow(deprecated)]
 pub fn try_strategy_balance_of(contract: &TreasuryVault, strategy: Address) -> BalanceRead {
     if strategy == Address::ZERO {
         return BalanceRead::NoStrategy;
     }
     let data = IStrategy::balanceOfCall {}.abi_encode();
-    match call::static_call(contract, strategy, &data) {
-        Ok(out) if out.len() >= 32 => BalanceRead::Measured(U256::from_be_slice(&out[..32])),
-        _ => BalanceRead::Unavailable,
-    }
+    let out = call::static_call(contract, strategy, &data).ok();
+    BalanceRead::from_return(out.as_deref())
 }
 
 fn read_u256(data: &[u8]) -> U256 {

@@ -3,8 +3,12 @@
 #[cfg(any(target_arch = "wasm32", feature = "export-abi"))]
 extern crate alloc;
 
+/// Pure logic, testable on host.
+pub mod logic;
+
 #[cfg(any(target_arch = "wasm32", feature = "export-abi"))]
 pub mod contract {
+    use super::logic;
     use alloy_primitives::{Address, U256};
     use alloy_sol_types::{sol, SolCall};
     use stylus_sdk::{
@@ -52,15 +56,14 @@ pub mod contract {
             Ok(())
         }
 
-        fn usdc_balance(&self) -> U256 {
+        /// Fails on a reverted or short read instead of reporting zero.
+        fn usdc_balance(&self) -> Result<U256, Vec<u8>> {
             let call = IERC20::balanceOfCall {
                 account: contract::address(),
             };
             let data = call.abi_encode();
-            match call::static_call(self, self.usdc.get(), &data) {
-                Ok(out) => read_u256(&out),
-                Err(_) => U256::ZERO,
-            }
+            let out = call::static_call(self, self.usdc.get(), &data).ok();
+            logic::decode_balance(out.as_deref()).map_err(|e| e.to_vec())
         }
     }
 
@@ -118,7 +121,7 @@ pub mod contract {
             if amount.is_zero() {
                 return Ok(U256::ZERO);
             }
-            let got = self.usdc_balance();
+            let got = self.usdc_balance()?;
             if got < amount {
                 return Err(b"insufficient_assets".to_vec());
             }
@@ -133,12 +136,12 @@ pub mod contract {
         }
 
         /// USDC retained in mock. Yield is extra minted USDC.
-        pub fn balance_of(&self) -> U256 {
+        pub fn balance_of(&self) -> Result<U256, Vec<u8>> {
             self.usdc_balance()
         }
 
         /// Alias de `balanceOf`.
-        pub fn total_assets(&self) -> U256 {
+        pub fn total_assets(&self) -> Result<U256, Vec<u8>> {
             self.usdc_balance()
         }
 
@@ -167,7 +170,7 @@ pub mod contract {
             if amount.is_zero() {
                 return Ok(());
             }
-            if self.usdc_balance() < amount {
+            if self.usdc_balance()? < amount {
                 return Err(b"insufficient_assets".to_vec());
             }
             let data = IERC20::transferCall {
@@ -180,12 +183,5 @@ pub mod contract {
             evm::log(LossSimulated { amount });
             Ok(())
         }
-    }
-
-    fn read_u256(data: &[u8]) -> U256 {
-        if data.len() < 32 {
-            return U256::ZERO;
-        }
-        U256::from_be_slice(&data[..32])
     }
 }

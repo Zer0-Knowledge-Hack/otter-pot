@@ -3,8 +3,12 @@
 #[cfg(any(target_arch = "wasm32", feature = "export-abi"))]
 extern crate alloc;
 
+/// Pure logic, testable on host.
+pub mod logic;
+
 #[cfg(any(target_arch = "wasm32", feature = "export-abi"))]
 pub mod contract {
+    use super::logic;
     use alloy_primitives::{Address, U256};
     use alloy_sol_types::{sol, SolCall};
     use stylus_sdk::{
@@ -70,13 +74,12 @@ pub mod contract {
             Ok(())
         }
 
-        fn token_balance(&self, token: Address, who: Address) -> U256 {
+        /// Fails on a reverted or short read instead of reporting zero.
+        fn token_balance(&self, token: Address, who: Address) -> Result<U256, Vec<u8>> {
             let call = IERC20::balanceOfCall { account: who };
             let data = call.abi_encode();
-            match call::static_call(self, token, &data) {
-                Ok(out) => read_u256(&out),
-                Err(_) => U256::ZERO,
-            }
+            let out = call::static_call(self, token, &data).ok();
+            logic::decode_balance(out.as_deref()).map_err(|e| e.to_vec())
         }
     }
 
@@ -144,7 +147,7 @@ pub mod contract {
             call::call(&mut *self, usdc, &data).map_err(|_| b"transferFrom_failed".to_vec())?;
 
             // Verify transfer.
-            if self.token_balance(usdc, me) < amount {
+            if self.token_balance(usdc, me)? < amount {
                 return Err(b"usdc_not_transferred".to_vec());
             }
 
@@ -166,7 +169,7 @@ pub mod contract {
             call::call(&mut *self, pool, &supply).map_err(|_| b"supply_failed".to_vec())?;
 
             // 3) Verify aUSDC position grew.
-            let after = self.token_balance(self.atoken.get(), me);
+            let after = self.token_balance(self.atoken.get(), me)?;
             if after < amount {
                 return Err(b"atoken_not_credited".to_vec());
             }
@@ -216,12 +219,12 @@ pub mod contract {
         }
 
         /// Position value in aUSDC (1:1 with USDC). View.
-        pub fn balance_of(&self) -> U256 {
+        pub fn balance_of(&self) -> Result<U256, Vec<u8>> {
             self.token_balance(self.atoken.get(), contract::address())
         }
 
         /// Alias de `balanceOf`.
-        pub fn total_assets(&self) -> U256 {
+        pub fn total_assets(&self) -> Result<U256, Vec<u8>> {
             self.balance_of()
         }
 

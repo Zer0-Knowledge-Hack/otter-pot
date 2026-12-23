@@ -23,9 +23,12 @@ import { ethers } from "ethers";
 import type { ContractTransactionResponse, Log, Interface, Wallet } from "ethers";
 import * as fs from "fs";
 import * as path from "path";
-import { parseArgs, resolveTarget, getSigner, LOCAL_CHAIN_ID } from "./otter";
+import { parseArgs, resolveTarget, getSigner } from "./otter";
+import { resolveAddress } from "./resolve-address";
 import { config as dotenvConfig } from "dotenv";
 
+// Taken before loading .env: an exported variable beats the deployments file.
+const shellEnv = { ...process.env };
 const envPath = path.resolve(__dirname, "../.env");
 if (fs.existsSync(envPath)) {
   dotenvConfig({ path: envPath });
@@ -173,36 +176,6 @@ class SeqNonceProvider extends ethers.JsonRpcProvider {
   }
 }
 
-function resolveAddress(flagAddr: string | undefined, envName: string, chainId: number, deployKey: string): string | undefined {
-  if (flagAddr) return flagAddr;
-  if (chainId === LOCAL_CHAIN_ID || deployKey.startsWith("mock_")) {
-    const file = path.resolve(__dirname, `../deployments/${chainId}_latest.json`);
-    if (fs.existsSync(file)) {
-      try {
-        const data: unknown = JSON.parse(fs.readFileSync(file, "utf8"));
-        const record = data as Record<string, { address?: unknown }>;
-        const entry = record[deployKey];
-        if (entry && typeof entry.address === "string") return entry.address;
-      } catch {
-        /* deployments opcional */
-      }
-    }
-  }
-  if (process.env[envName]) return process.env[envName];
-  const file = path.resolve(__dirname, `../deployments/${chainId}_latest.json`);
-  if (fs.existsSync(file)) {
-    try {
-      const data: unknown = JSON.parse(fs.readFileSync(file, "utf8"));
-      const record = data as Record<string, { address?: unknown }>;
-      const entry = record[deployKey];
-      if (entry && typeof entry.address === "string") return entry.address;
-    } catch {
-      /* deployments opcional */
-    }
-  }
-  return undefined;
-}
-
 function fmt(wei: bigint, decimals: number): string {
   return `${Number(wei) / Number(10n ** BigInt(decimals))} USDC`;
 }
@@ -243,9 +216,9 @@ async function main(): Promise<void> {
   const bob = getSigner(target, "bob", provider);
   const charlie = getSigner(target, "charlie", provider);
 
-  const usdcAddr = resolveAddress(args["usdc"], "USDC_ADDRESS", target.chainId, "mock_usdc");
-  const poolAddr = resolveAddress(args["pool"], "POOL_ADDRESS", target.chainId, "challenge_pool");
-  const vaultAddr = resolveAddress(args["vault"], "VAULT_ADDRESS", target.chainId, "treasury_vault");
+  const usdcAddr = resolveAddress(args["usdc"], "USDC_ADDRESS", target.chainId, "mock_usdc", shellEnv);
+  const poolAddr = resolveAddress(args["pool"], "POOL_ADDRESS", target.chainId, "challenge_pool", shellEnv);
+  const vaultAddr = resolveAddress(args["vault"], "VAULT_ADDRESS", target.chainId, "treasury_vault", shellEnv);
 
   for (const [name, addr] of [
     ["USDC", usdcAddr],
@@ -703,6 +676,24 @@ async function vaultRedeem(
   return { received: (await usdc.balanceOf(signer.address)) - before, logs: receipt.logs };
 }
 
+/** Simulates `method` as `signer` and requires it to revert. */
+async function assertReverts(
+  vault: VaultLike,
+  signer: Wallet,
+  method: string,
+  args: readonly unknown[],
+  label: string,
+): Promise<void> {
+  const contract = vault.connect(signer) as unknown as ethers.BaseContract;
+  let reverted = false;
+  try {
+    await contract.getFunction(method).staticCall(...args);
+  } catch {
+    reverted = true;
+  }
+  assert(reverted, `${label} must revert`);
+}
+
 async function runAccrualTests(
   owner: Wallet,
   alice: Wallet,
@@ -739,6 +730,16 @@ async function runAccrualTests(
     (await findEvent(vault.interface, dep.logs, "YieldRealized")) !== undefined,
     "9.1 YieldRealized must be emitted by deposit",
   );
+  const price = (assets: bigint, shares: bigint) => (assets * 10n ** 18n) / shares;
+  assert(
+    price(await vault.totalAssets(), await vault.totalShares()) >= price(accrued, ts),
+    "9.1 the price per share must not drop on a deposit",
+  );
+  const earlierValue = mirrorAssets(ts, accrued, ts);
+  assert(
+    mirrorAssets(ts, await vault.totalAssets(), await vault.totalShares()) >= earlierValue,
+    "9.1 earlier depositors must keep the accrued yield",
+  );
   const out = await vaultRedeem(vault, usdc, alice, dep.minted);
   const expectedOut = mirrorAssets(dep.minted, accrued + amount, ts + expectedMint);
   assert(out.received === expectedOut, `9.1 redeemed ${out.received}, expected ${expectedOut}`);
@@ -771,6 +772,10 @@ async function runAccrualTests(
   await vaultRedeem(vault, usdc, alice, noStratDep.minted);
   console.log("  ✔ deposit and redeem behave as before the change");
 
+  // Deploy funds first: a failed read misread as zero would then record a loss.
+  await (await vault.setStrategy(strategyAddr)).wait();
+  await (await vault.deployToStrategy(await usdc.balanceOf(vaultAddr))).wait();
+
   // ── 9.4) Failed balance read: accrual is skipped ──
   console.log("\n── 9.4) Failed balance read keeps the previous price ──");
   await (await vault.setStrategy(bob.address)).wait(); // an EOA returns empty data for balanceOf()
@@ -786,10 +791,56 @@ async function runAccrualTests(
   await vaultRedeem(vault, usdc, alice, failedDep.minted);
   console.log("  ✔ failed read did not revert and did not change the price");
 
-  // ── 9.5) Restore the strategy ──
-  console.log("\n── 9.5) Restore strategy ──");
+  // ── 9.5) Reverting balance read: never treated as zero ──
+  console.log("\n── 9.5) Reverting balance read ──");
+  await (await vault.setStrategy(usdcAddr)).wait(); // the token has no balanceOf(): the call reverts
+  ta = await vault.totalAssets();
+  await (await vault.realizeYield()).wait();
+  assert((await vault.totalAssets()) === ta, "9.5 realizeYield must not record a loss on a failed read");
+  await assertReverts(vault, owner, "withdrawAllFromStrategy", [], "9.5 withdrawAll on an unreadable strategy");
+
+  // ── 9.6) realizeYield: no strategy and admin only ──
+  console.log("\n── 9.6) realizeYield without strategy / by non-admin ──");
+  await (await vault.setStrategy(ethers.ZeroAddress)).wait();
+  await (await vault.realizeYield()).wait();
+  assert((await vault.totalAssets()) === ta, "9.6 realizeYield without strategy must be a no-op");
+  await assertReverts(vault, alice, "realizeYield", [], "9.6 realizeYield by non-admin");
+
+  // ── 9.7) Restore the strategy ──
+  console.log("\n── 9.7) Restore strategy ──");
   await (await vault.setStrategy(strategyAddr)).wait();
-  assert((await vault.strategy()).toLowerCase() === strategyAddr.toLowerCase(), "9.5 strategy not restored");
+  assert((await vault.strategy()).toLowerCase() === strategyAddr.toLowerCase(), "9.7 strategy not restored");
+
+  // ── 9.8) Withdrawals accrue first ──
+  console.log("\n── 9.8) Gain and loss are accrued by strategy withdrawals ──");
+  const idleNow = await usdc.balanceOf(vaultAddr);
+  if (idleNow > 0n) await (await vault.deployToStrategy(idleNow)).wait();
+  await (await usdc.mint(owner.address, bump)).wait();
+  await (await usdc.approve(strategyAddr, bump)).wait();
+  await (await strategy.mint(bump)).wait();
+  ta = await vault.totalAssets();
+  await (await vault.withdrawAllFromStrategy()).wait();
+  assert((await vault.totalAssets()) === ta + bump, "9.8 withdrawAll must accrue the gain");
+  assert((await vault.strategyDeployed()) === 0n, "9.8 nothing stays deployed after withdrawAll");
+
+  // ── 9.9) realizeYield recognises a loss ──
+  console.log("\n── 9.9) realizeYield recognises a loss ──");
+  await (await vault.deployToStrategy(await usdc.balanceOf(vaultAddr))).wait();
+  ta = await vault.totalAssets();
+  await (await strategy.simulateLoss(bump)).wait();
+  await (await vault.realizeYield()).wait();
+  assert((await vault.totalAssets()) === ta - bump, "9.9 realizeYield must recognise the loss");
+
+  // ── 9.10) Everyone redeems after a loss: the last one drains the vault ──
+  console.log("\n── 9.10) Last redeemer after a loss ──");
+  await (await strategy.simulateLoss(bump)).wait();
+  for (const signer of [bob, alice, owner]) {
+    const held = await vault.sharesOf(signer.address);
+    if (held > 0n) await vaultRedeem(vault, usdc, signer, held);
+  }
+  assert((await vault.totalShares()) === 0n, "9.10 another account still holds shares");
+  assert((await vault.totalAssets()) === 0n, "9.10 vault must be drained");
+  assert((await vault.strategyDeployed()) === 0n, "9.10 nothing stays deployed");
   console.log("\n✅ Accrual tests completed successfully");
 }
 

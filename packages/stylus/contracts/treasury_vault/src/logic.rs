@@ -12,6 +12,50 @@ pub enum BalanceRead {
     Unavailable,
 }
 
+impl BalanceRead {
+    /// Decodes the return data of a strategy `balanceOf` call (`None`: the call
+    /// reverted). A failed or short read is never treated as zero.
+    pub fn from_return(data: Option<&[u8]>) -> Self {
+        match data {
+            Some(out) if out.len() >= 32 => Self::Measured(U256::from_be_slice(&out[..32])),
+            _ => Self::Unavailable,
+        }
+    }
+}
+
+const BALANCE_UNAVAILABLE: &[u8] = b"strategy_balance_unavailable";
+
+/// Amount that fully drains the strategy. Needs a readable balance.
+pub fn drain_amount(read: BalanceRead) -> Result<U256, &'static [u8]> {
+    match read {
+        BalanceRead::Measured(balance) => Ok(balance),
+        BalanceRead::NoStrategy => Ok(U256::ZERO),
+        BalanceRead::Unavailable => Err(BALANCE_UNAVAILABLE),
+    }
+}
+
+/// With an unreadable balance yield cannot be accrued first, so withdrawing more
+/// than `deployed` would strand the excess outside `total_assets`.
+pub fn validate_withdraw(
+    read: BalanceRead,
+    amount: U256,
+    deployed: U256,
+) -> Result<(), &'static [u8]> {
+    if read == BalanceRead::Unavailable && amount > deployed {
+        return Err(BALANCE_UNAVAILABLE);
+    }
+    Ok(())
+}
+
+/// A strategy deposit counts only if both balance reads worked and it grew.
+pub fn validate_credit(before: BalanceRead, after: BalanceRead) -> Result<(), &'static [u8]> {
+    match (before, after) {
+        (BalanceRead::Measured(before), BalanceRead::Measured(after)) if after > before => Ok(()),
+        (BalanceRead::Measured(_), BalanceRead::Measured(_)) => Err(b"strategy_not_credited"),
+        _ => Err(BALANCE_UNAVAILABLE),
+    }
+}
+
 /// Direction and size of the accounting change recognised by an accrual.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum YieldDelta {
@@ -76,7 +120,10 @@ pub fn shares_for_deposit(
     if total_assets.is_zero() {
         return Err(b"zero_share_price");
     }
-    let shares = assets.saturating_mul(total_shares) / total_assets;
+    let shares = assets
+        .checked_mul(total_shares)
+        .ok_or(&b"math_overflow"[..])?
+        / total_assets;
     if shares.is_zero() {
         return Err(b"zero_shares_minted");
     }
@@ -84,11 +131,16 @@ pub fn shares_for_deposit(
 }
 
 /// Assets paid for a redeem: `shares * total_assets / total_shares` rounded down.
-pub fn assets_for_redeem(shares: U256, total_assets: U256, total_shares: U256) -> U256 {
+pub fn assets_for_redeem(
+    shares: U256,
+    total_assets: U256,
+    total_shares: U256,
+) -> Result<U256, &'static [u8]> {
     if total_shares.is_zero() {
-        return U256::ZERO;
+        return Ok(U256::ZERO);
     }
-    shares.saturating_mul(total_assets) / total_shares
+    let product = shares.checked_mul(total_assets);
+    Ok(product.ok_or(&b"math_overflow"[..])? / total_shares)
 }
 
 /// USDC que falta retirar de la estrategia para cubrir un monto a pagar.
@@ -233,21 +285,127 @@ mod tests {
 
     #[test]
     fn redeem_floors() {
-        assert_eq!(assets_for_redeem(u(1), u(10), u(3)), u(3));
+        assert_eq!(assets_for_redeem(u(1), u(10), u(3)), Ok(u(3)));
     }
 
     #[test]
     fn redeem_after_loss() {
-        assert_eq!(assets_for_redeem(u(100), u(95), u(100)), u(95));
+        assert_eq!(assets_for_redeem(u(100), u(95), u(100)), Ok(u(95)));
     }
 
     #[test]
     fn redeem_zero_assets_after_total_loss() {
-        assert_eq!(assets_for_redeem(u(10), U256::ZERO, u(10)), U256::ZERO);
+        assert_eq!(assets_for_redeem(u(10), U256::ZERO, u(10)), Ok(U256::ZERO));
     }
 
     #[test]
     fn redeem_zero_total_shares_is_zero() {
-        assert_eq!(assets_for_redeem(u(10), u(5), U256::ZERO), U256::ZERO);
+        assert_eq!(assets_for_redeem(u(10), u(5), U256::ZERO), Ok(U256::ZERO));
+    }
+
+    #[test]
+    fn failed_call_is_unavailable_not_zero() {
+        assert_eq!(BalanceRead::from_return(None), BalanceRead::Unavailable);
+    }
+
+    #[test]
+    fn short_return_data_is_unavailable_not_zero() {
+        assert_eq!(
+            BalanceRead::from_return(Some(&[0u8; 31])),
+            BalanceRead::Unavailable
+        );
+        assert_eq!(
+            BalanceRead::from_return(Some(&[])),
+            BalanceRead::Unavailable
+        );
+    }
+
+    #[test]
+    fn full_word_is_measured() {
+        let word = u(110).to_be_bytes::<32>();
+        assert_eq!(
+            BalanceRead::from_return(Some(&word)),
+            BalanceRead::Measured(u(110))
+        );
+    }
+
+    #[test]
+    fn drain_requires_a_measured_balance() {
+        assert_eq!(
+            drain_amount(BalanceRead::Unavailable),
+            Err(&b"strategy_balance_unavailable"[..])
+        );
+        assert_eq!(drain_amount(BalanceRead::Measured(u(110))), Ok(u(110)));
+        assert_eq!(drain_amount(BalanceRead::NoStrategy), Ok(U256::ZERO));
+    }
+
+    #[test]
+    fn partial_withdraw_above_deployed_needs_a_readable_balance() {
+        // Unaccrued yield would be clamped away by `deployed - received`.
+        assert_eq!(
+            validate_withdraw(BalanceRead::Unavailable, u(101), u(100)),
+            Err(&b"strategy_balance_unavailable"[..])
+        );
+        assert_eq!(
+            validate_withdraw(BalanceRead::Unavailable, u(100), u(100)),
+            Ok(())
+        );
+        assert_eq!(
+            validate_withdraw(BalanceRead::Measured(u(110)), u(105), u(110)),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn deploy_credit_needs_both_reads() {
+        let unavailable = Err(&b"strategy_balance_unavailable"[..]);
+        let read = |v| BalanceRead::Measured(u(v));
+        assert_eq!(
+            validate_credit(BalanceRead::Unavailable, read(10)),
+            unavailable
+        );
+        assert_eq!(
+            validate_credit(read(10), BalanceRead::Unavailable),
+            unavailable
+        );
+        assert_eq!(
+            validate_credit(read(10), read(10)),
+            Err(&b"strategy_not_credited"[..])
+        );
+        assert_eq!(validate_credit(read(10), read(20)), Ok(()));
+    }
+
+    #[test]
+    fn shares_reject_overflow_instead_of_saturating() {
+        assert_eq!(
+            shares_for_deposit(U256::MAX, u(3), u(2)),
+            Err(&b"math_overflow"[..])
+        );
+    }
+
+    #[test]
+    fn redeem_rejects_overflow_instead_of_saturating() {
+        assert_eq!(
+            assets_for_redeem(U256::MAX, u(2), U256::MAX),
+            Err(&b"math_overflow"[..])
+        );
+    }
+
+    #[test]
+    fn earlier_depositor_keeps_the_yield_and_price_never_drops() {
+        // S2 / SDD 7.2 example: A deposits 100, +10 yield, B deposits 100.
+        let price = |assets: U256, shares: U256| assets * u(1_000_000) / shares;
+        let a = shares_for_deposit(u(100_000_000), U256::ZERO, U256::ZERO).unwrap();
+        let r = reconcile(u(100_000_000), u(100_000_000), u(110_000_000));
+        let b = shares_for_deposit(u(100_000_000), r.total_assets, a).unwrap();
+        let (total, shares) = (r.total_assets + u(100_000_000), a + b);
+        assert!(price(total, shares) >= price(r.total_assets, a));
+        let paid_a = assets_for_redeem(a, total, shares).unwrap();
+        assert!(price(total - paid_a, b) >= price(total, shares));
+        let paid_b = assets_for_redeem(b, total - paid_a, b).unwrap();
+        // Floor rounding leaves at most dust in favour of the later redeemer.
+        assert!(paid_a >= u(109_999_999) && paid_a <= u(110_000_000));
+        assert!(paid_b >= u(99_999_999) && paid_b <= u(100_000_001));
+        assert_eq!(paid_a + paid_b, total);
     }
 }

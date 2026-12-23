@@ -17,9 +17,7 @@ pub mod contract {
     };
 
     use super::logic;
-    use strategy::{
-        strategy_balance_of, strategy_deposit, strategy_withdraw, try_strategy_balance_of,
-    };
+    use strategy::{strategy_deposit, strategy_withdraw, try_strategy_balance_of};
 
     mod strategy;
 
@@ -105,6 +103,11 @@ pub mod contract {
         fn accrue_yield(&mut self) {
             let strategy = self.strategy.get();
             let read = try_strategy_balance_of(&*self, strategy);
+            self.apply_accrual(read);
+        }
+
+        /// Applies an already-read strategy balance to the accounting.
+        fn apply_accrual(&mut self, read: logic::BalanceRead) {
             let reconciled =
                 match logic::accrue(self.total_assets.get(), self.strategy_deployed.get(), read) {
                     Some(r) => r,
@@ -123,6 +126,23 @@ pub mod contract {
             }
             self.total_assets.set(reconciled.total_assets);
             self.strategy_deployed.set(reconciled.deployed);
+        }
+
+        /// Pulls `amount` from the strategy. Callers must have accrued first.
+        fn withdraw_and_record(&mut self, strategy: Address, amount: U256) -> Result<(), Vec<u8>> {
+            let usdc = self.usdc.get();
+            let before = self.usdc_balance(usdc, contract::address());
+            let received = strategy_withdraw(&mut *self, strategy, amount)?;
+            let after = self.usdc_balance(usdc, contract::address());
+            if received.is_zero() && after <= before {
+                return Err(b"strategy_not_credited".to_vec());
+            }
+
+            let deployed = self.strategy_deployed.get();
+            self.strategy_deployed
+                .set(deployed.saturating_sub(received));
+            evm::log(StrategyWithdrawn { strategy, amount });
+            Ok(())
         }
 
         fn require_admin(&self) -> Result<(), Vec<u8>> {
@@ -259,7 +279,8 @@ pub mod contract {
             }
             // Accrue strategy yield/loss before pricing the redemption.
             self.accrue_yield();
-            let assets = logic::assets_for_redeem(shares, self.total_assets.get(), current_shares);
+            let assets = logic::assets_for_redeem(shares, self.total_assets.get(), current_shares)
+                .map_err(|e| e.to_vec())?;
 
             self.total_shares.set(current_shares - shares);
             self.shares_of.setter(holder).set(holder_shares - shares);
@@ -310,12 +331,10 @@ pub mod contract {
             call::call(&mut *self, usdc, &approve)
                 .map_err(|_| b"approve_strategy_failed".to_vec())?;
 
-            let before = strategy_balance_of(&*self, strategy);
+            let before = try_strategy_balance_of(&*self, strategy);
             strategy_deposit(&mut *self, strategy, amount)?;
-            let after = strategy_balance_of(&*self, strategy);
-            if after <= before {
-                return Err(b"strategy_not_credited".to_vec());
-            }
+            let after = try_strategy_balance_of(&*self, strategy);
+            logic::validate_credit(before, after).map_err(|e| e.to_vec())?;
 
             let deployed = self.strategy_deployed.get() + amount;
             self.strategy_deployed.set(deployed);
@@ -323,43 +342,39 @@ pub mod contract {
             Ok(())
         }
 
-        /// Withdraws USDC from strategy to vault. Admin only.
+        /// Withdraws USDC from strategy to vault, accruing yield or loss first.
+        /// Admin only.
         pub fn withdraw_from_strategy(&mut self, amount: U256) -> Result<(), Vec<u8>> {
             self.require_admin()?;
             if amount.is_zero() {
                 return Ok(());
             }
             let strategy = self.strategy.get();
-            let usdc = self.usdc.get();
-            let before = self.usdc_balance(usdc, contract::address());
-            let received = strategy_withdraw(&mut *self, strategy, amount)?;
-            let after = self.usdc_balance(usdc, contract::address());
-            if received.is_zero() && after <= before {
-                return Err(b"strategy_not_credited".to_vec());
-            }
-
-            let deployed = self.strategy_deployed.get();
-            self.strategy_deployed
-                .set(deployed.saturating_sub(received));
-            evm::log(StrategyWithdrawn { strategy, amount });
-            Ok(())
+            let read = try_strategy_balance_of(&*self, strategy);
+            logic::validate_withdraw(read, amount, self.strategy_deployed.get())
+                .map_err(|e| e.to_vec())?;
+            self.apply_accrual(read);
+            self.withdraw_and_record(strategy, amount)
         }
 
-        /// Fully drains active strategy.
+        /// Fully drains active strategy. One balance read feeds both the accrual
+        /// and the withdrawn amount; fails if the balance is unreadable.
         pub fn withdraw_all_from_strategy(&mut self) -> Result<(), Vec<u8>> {
             self.require_admin()?;
             let strategy = self.strategy.get();
             if strategy == Address::ZERO {
                 return Ok(());
             }
-            let all = strategy_balance_of(&*self, strategy);
+            let read = try_strategy_balance_of(&*self, strategy);
+            let all = logic::drain_amount(read).map_err(|e| e.to_vec())?;
+            self.apply_accrual(read);
             if all.is_zero() {
                 return Ok(());
             }
-            self.withdraw_from_strategy(all)
+            self.withdraw_and_record(strategy, all)
         }
 
-/// Accrues the strategy balance change (yield or loss) into total assets.
+        /// Accrues the strategy balance change (yield or loss) into total assets.
         /// Admin only, not pause-gated. Same accrual as deposit and redeem.
         pub fn realize_yield(&mut self) -> Result<(), Vec<u8>> {
             self.require_admin()?;
