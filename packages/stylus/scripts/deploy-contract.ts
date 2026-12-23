@@ -57,6 +57,7 @@ async function cargoDeploy(
     `rm -rf ${TMP_WORKSPACE}/work`,
     `mkdir -p ${TMP_WORKSPACE}/work`,
     `cp -r '${LINUX_CONTRACTS}' ${TMP_WORKSPACE}/work/`,
+    `rm -rf ${TMP_WORKSPACE}/work/contracts/target`,
     `cd ${TMP_WORKSPACE}/work/contracts/${name}`,
     `cargo stylus deploy --endpoint '${rpc}' --private-key '${privateKey}' --no-verify --max-fee-per-gas-gwei=${maxFeeGwei}`,
   ].join(" && ");
